@@ -5,8 +5,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, Vec2,
+    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
+    Stroke, StrokeKind, Vec2,
 };
 use serde_json::json;
 
@@ -758,7 +758,7 @@ impl App {
             egui::TextureOptions::LINEAR,
         );
         let (actions, events) = service::spawn(cc.egui_ctx.clone());
-        let mut app = Self {
+        let app = Self {
             tab: Tab::Status,
             search: String::new(),
             peer_query: String::new(),
@@ -1128,9 +1128,9 @@ impl App {
     }
 
     fn reset_config(&mut self, ctx: &egui::Context) {
-        let Some(inst) = self.active_instance().cloned() else {
+        if self.active_instance().is_none() {
             return;
-        };
+        }
         self.config_source.clear();
         self.config_dirty = false;
         self.ensure_config();
@@ -1927,7 +1927,7 @@ impl App {
         let actions = [("新建网络", true), ("克隆当前网络", has_active), ("刷新实例列表", true)];
         for (i, (tip, enabled)) in actions.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(row.left() + i as f32 * (bw + 8.0), row.top()), Vec2::new(bw, 30.0));
-            let resp = ui.interact(r, egui::Id::new(("sidebar-action", i)), (if *enabled { Sense::click() } else { Sense::hover() }));
+            let resp = ui.interact(r, egui::Id::new(("sidebar-action", i)), if *enabled { Sense::click() } else { Sense::hover() });
             let resp = if *enabled {
                 resp.on_hover_text(*tip)
             } else {
