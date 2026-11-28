@@ -1,6 +1,8 @@
 //! NetworkConfig model and TOML codec, mirroring src/network-config.ts and
 //! src/toml-codec.ts so configs stay interchangeable with the Tauri client.
 
+use toml_edit::{DocumentMut, Item};
+
 #[derive(Clone, Debug)]
 pub struct PortForward {
     pub bind_ip: String,
@@ -594,6 +596,185 @@ pub fn encode_toml(cfg: &NetworkConfig, include_instance_id: bool) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
+}
+
+const TOP_LEVEL_KNOWN: &[&str] = &[
+    "instance_name",
+    "instance_id",
+    "dhcp",
+    "ipv4",
+    "ipv6_public_addr_auto",
+    "hostname",
+    "listeners",
+    "mapped_listeners",
+    "routes",
+    "exit_nodes",
+    "mtu",
+    "credential_file",
+    "socks5_proxy",
+    "peer",
+    "proxy_network",
+    "port_forward",
+];
+
+const FLAG_KNOWN: &[&str] = &[
+    "latency_first",
+    "use_smoltcp",
+    "enable_ipv6",
+    "enable_kcp_proxy",
+    "disable_kcp_input",
+    "enable_quic_proxy",
+    "disable_quic_input",
+    "disable_p2p",
+    "p2p_only",
+    "lazy_p2p",
+    "bind_device",
+    "no_tun",
+    "enable_exit_node",
+    "relay_all_peer_rpc",
+    "need_p2p",
+    "multi_thread",
+    "proxy_forward_by_system",
+    "enable_encryption",
+    "disable_tcp_hole_punching",
+    "disable_udp_hole_punching",
+    "disable_upnp",
+    "enable_udp_broadcast_relay",
+    "disable_sym_hole_punching",
+    "accept_dns",
+    "private_mode",
+    "tld_dns_zone",
+    "relay_network_whitelist",
+    "dev_name",
+    "instance_recv_bps_limit",
+];
+
+const IDENTITY_KNOWN: &[&str] = &["network_name", "network_secret"];
+
+const VPN_KNOWN: &[&str] = &[
+    "client_cidr",
+    "client_network_addr",
+    "client_network_len",
+    "wireguard_listen",
+];
+
+fn table_is_empty(item: Option<&Item>) -> bool {
+    item.and_then(Item::as_table)
+        .map(|table| table.iter().next().is_none())
+        .unwrap_or(false)
+}
+
+/// Keeps every key the structured editor does not understand, so parameters
+/// added to EasyTier later survive a round trip through the form.
+pub fn extras_from_toml(text: &str) -> Result<DocumentMut, String> {
+    let mut doc = text
+        .parse::<DocumentMut>()
+        .map_err(|e| format!("配置解析失败：{e}"))?;
+    for key in TOP_LEVEL_KNOWN {
+        doc.remove(key);
+    }
+    if let Some(table) = doc
+        .as_table_mut()
+        .get_mut("network_identity")
+        .and_then(Item::as_table_mut)
+    {
+        for key in IDENTITY_KNOWN {
+            table.remove(key);
+        }
+    }
+    if let Some(table) = doc
+        .as_table_mut()
+        .get_mut("flags")
+        .and_then(Item::as_table_mut)
+    {
+        for key in FLAG_KNOWN {
+            table.remove(key);
+        }
+    }
+    if let Some(table) = doc
+        .as_table_mut()
+        .get_mut("vpn_portal_config")
+        .and_then(Item::as_table_mut)
+    {
+        for key in VPN_KNOWN {
+            table.remove(key);
+        }
+    }
+    for key in ["network_identity", "flags", "vpn_portal_config"] {
+        if table_is_empty(doc.as_table().get(key)) {
+            doc.remove(key);
+        }
+    }
+    Ok(doc)
+}
+
+pub fn extras_empty(extras: &DocumentMut) -> bool {
+    extras.as_table().iter().next().is_none()
+}
+
+fn merge_item(dst: &mut Item, src: &Item) {
+    if let (Some(dst_table), Some(src_table)) = (dst.as_table_mut(), src.as_table()) {
+        for (key, value) in src_table.iter() {
+            if let Some(existing) = dst_table.get_mut(key) {
+                merge_item(existing, value);
+            } else {
+                dst_table.insert(key, value.clone());
+            }
+        }
+    }
+}
+
+pub fn encode_with_extras(
+    cfg: &NetworkConfig,
+    extras: &DocumentMut,
+    include_instance_id: bool,
+) -> String {
+    let base = encode_toml(cfg, include_instance_id);
+    if extras_empty(extras) {
+        return base;
+    }
+    let Ok(mut doc) = base.parse::<DocumentMut>() else {
+        return base;
+    };
+    for (key, item) in extras.as_table().iter() {
+        if let Some(existing) = doc.as_table_mut().get_mut(key) {
+            merge_item(existing, item);
+        } else {
+            doc.as_table_mut().insert(key, item.clone());
+        }
+    }
+    doc.to_string()
+}
+
+pub fn validate_cidrs(list: &[String]) -> Result<(), String> {
+    for cidr in list {
+        let text = cidr.trim();
+        let Some((addr, len)) = text.split_once('/') else {
+            return Err(format!("CIDR 格式不正确：{text}"));
+        };
+        let len_ok = len
+            .trim()
+            .parse::<u8>()
+            .map(|len| len <= if addr.contains(':') { 128 } else { 32 })
+            .unwrap_or(false);
+        if !len_ok {
+            return Err(format!("CIDR 前缀长度不正确：{text}"));
+        }
+        if !addr.contains(':') {
+            let octets: Vec<&str> = addr.split('.').collect();
+            let valid = octets.len() == 4
+                && octets.iter().all(|o| {
+                    !o.is_empty()
+                        && o.len() <= 3
+                        && o.chars().all(|c| c.is_ascii_digit())
+                        && o.parse::<u16>().map(|v| v <= 255).unwrap_or(false)
+                });
+            if !valid {
+                return Err(format!("CIDR 地址格式不正确：{text}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn validate(cfg: &NetworkConfig) -> Result<(), String> {

@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -219,6 +220,46 @@ pub fn read_autostart() -> Autostart {
         break;
     }
     state
+}
+
+fn ui_settings_path() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("EasyTierNative")
+        .join("settings.json")
+}
+
+fn load_ui_settings() -> serde_json::Value {
+    std::fs::read(ui_settings_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+pub fn read_theme_mode() -> Option<String> {
+    load_ui_settings()
+        .get("theme")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
+
+pub fn write_theme_mode(mode: &str) {
+    let mut value = load_ui_settings();
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "theme".to_owned(),
+            serde_json::Value::String(mode.to_owned()),
+        );
+    }
+    let path = ui_settings_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&value) {
+        let _ = std::fs::write(path, bytes);
+    }
 }
 
 pub fn write_autostart(enabled: bool, minimized: bool) -> Result<(), String> {
