@@ -13,6 +13,11 @@ on:
         default: '0.1.5'
         required: true
         type: string
+      release_tag:
+        description: Tag to publish as a GitHub Release (empty = build artifacts only)
+        default: ''
+        required: false
+        type: string
 
 jobs:
   package:
@@ -120,3 +125,24 @@ jobs:
           name: easytier-native-ui-package-${{ matrix.arch }}
           path: dist-artifacts/*
           if-no-files-found: error
+
+  release:
+    needs: package
+    if: inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: EasyTier Native ${{ inputs.app_version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/easytier-native-ui-package-x64/**
+            artifacts/easytier-native-ui-package-arm64/**
