@@ -2741,18 +2741,21 @@ impl App {
             } else {
                 short_peer_name(&route.hostname)
             };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.18, row.center().y), Align2::LEFT_CENTER, truncate(host, 20), FONT_BASE, MUTED());
-            let hop = if route.next_hop.is_empty() { "本机" } else { route.next_hop.as_str() };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.36, row.center().y), Align2::LEFT_CENTER, truncate(hop, 16), FONT_SM, MUTED());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.18, row.center().y), Align2::LEFT_CENTER, truncate(host, 22), FONT_BASE, MUTED());
+            let hop = if route.next_hop.is_empty() { "本机" } else { short_peer_name(&route.next_hop) };
+            txt(&p, Pos2::new(row.left() + row.width() * 0.36, row.center().y), Align2::LEFT_CENTER, truncate(hop, 18), FONT_SM, MUTED());
             txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, format!("{:.0}", route.hops), FONT_SM, MUTED());
             let latency = if route.latency > 0.0 { format!("{:.1} ms", route.latency) } else { "—".to_owned() };
             txt(&p, Pos2::new(row.left() + row.width() * 0.63, row.center().y), Align2::LEFT_CENTER, latency, FONT_SM, lat_color(route.latency.max(0.0) as u32));
-            let proxy_text = match route.proxy_cidrs.len() {
-                0 => "—".to_owned(),
-                1 => route.proxy_cidrs[0].clone(),
-                n => format!("{} +{}", route.proxy_cidrs[0], n - 1),
-            };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.75, row.center().y), Align2::LEFT_CENTER, truncate(&proxy_text, 24), FONT_SM, DIM());
+            let proxy_x = row.left() + row.width() * 0.75;
+            match route.proxy_cidrs.as_slice() {
+                [] => txt(&p, Pos2::new(proxy_x, row.center().y), Align2::LEFT_CENTER, "—", FONT_SM, DIM()),
+                [only] => txt(&p, Pos2::new(proxy_x, row.center().y), Align2::LEFT_CENTER, truncate(only, 30), FONT_SM, DIM()),
+                [first, rest @ ..] => {
+                    txt(&p, Pos2::new(proxy_x, row.top() + 6.0), Align2::LEFT_TOP, truncate(first, 30), FONT_XS, MUTED());
+                    txt(&p, Pos2::new(proxy_x, row.bottom() - 6.0), Align2::LEFT_BOTTOM, truncate(&rest.join(", "), 40), FONT_XS, DIM());
+                }
+            }
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
             if route.hostname.chars().count() > 20 || hop.chars().count() > 16 || route.proxy_cidrs.len() > 1 {
                 resp.on_hover_text(format!(
