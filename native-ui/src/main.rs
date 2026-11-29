@@ -3959,7 +3959,7 @@ impl App {
             copy_rect.center(),
             Align2::CENTER_CENTER,
             "复制",
-            10.0,
+            FONT_XS,
             if copy_resp.hovered() { TEXT() } else { MUTED() },
         );
         if copy_resp.hovered() {
@@ -3988,16 +3988,29 @@ impl App {
         } else {
             ""
         };
-        ui.put(
-            list_rect,
-            egui::TextEdit::multiline(&mut view)
-                .id_salt(("logs-view", self.active.as_deref().unwrap_or("")))
-                .font(egui::TextStyle::Monospace)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::symmetric(2, 2))
-                .desired_width(f32::INFINITY)
-                .hint_text(hint)
-                .layouter(&mut layouter),
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(list_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("logs-scroll")
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .max_height(list_rect.height())
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut view)
+                                .id_salt(("logs-view", self.active.as_deref().unwrap_or("")))
+                                .font(egui::TextStyle::Monospace)
+                                .frame(egui::Frame::NONE)
+                                .margin(egui::Margin::symmetric(2, 2))
+                                .desired_width(ui.available_width())
+                                .hint_text(hint)
+                                .layouter(&mut layouter),
+                        );
+                    });
+            },
         );
 
         if copy_logs {
