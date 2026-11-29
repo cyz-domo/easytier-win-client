@@ -1,4 +1,4 @@
-name: Native UI (spike)
+name: Native UI
 
 on:
   workflow_dispatch:

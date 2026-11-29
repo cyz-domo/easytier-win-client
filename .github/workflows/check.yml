@@ -57,3 +57,20 @@ jobs:
 
       - name: TypeScript check
         run: npx tsc --noEmit
+
+  native-ui-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native-ui
+          key: check-native-ui
+
+      - name: cargo check (native-ui)
+        run: cargo check --manifest-path native-ui/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
