@@ -2116,8 +2116,10 @@ impl App {
         } else {
             kit::BtnKind::Primary
         };
+        let run_toggle_id = ui.make_persistent_id("run-toggle");
         let resp = kit::button_at(
             ui,
+            run_toggle_id,
             button,
             kit::Btn::new(label).kind(kind).enabled(enabled).width(98.0),
         );
@@ -2130,7 +2132,9 @@ impl App {
                 Pos2::new(button.left() - 32.0, button.top()),
                 Vec2::splat(CONTROL_H),
             );
-            if kit::icon_button_at(ui, restart, icons::Icon::Restart, "重启网络", enabled).clicked()
+            let restart_id = ui.make_persistent_id("run-restart");
+            if kit::icon_button_at(ui, restart_id, restart, icons::Icon::Restart, "重启网络", enabled)
+                .clicked()
                 && enabled
             {
                 self.restart_network(&ctx);
@@ -2149,8 +2153,10 @@ impl App {
         if let Some(label) = action {
             let button = Rect::from_min_size(Pos2::new(r.left() + 24.0, r.top() + 100.0), Vec2::new(110.0, 32.0));
             let ctx = ui.ctx().clone();
+            let action_id = ui.make_persistent_id(("empty-action", label));
             if kit::button_at(
                 ui,
+                action_id,
                 button,
                 kit::Btn::new(label)
                     .kind(kit::BtnKind::Primary)
@@ -3884,7 +3890,13 @@ impl App {
         let w = ui.available_width();
         let p = ui.painter().clone();
 
-        let mono = |color: Color32| egui::TextFormat::simple(FontId::monospace(FONT_SM), color);
+        let line_h = Some(FONT_SM * 1.5);
+        let mono = |color: Color32, bg: Color32| {
+            let mut fmt = egui::TextFormat::simple(FontId::monospace(FONT_SM), color);
+            fmt.background = bg;
+            fmt.line_height = line_h;
+            fmt
+        };
         let mut text = String::new();
         let mut job = egui::text::LayoutJob::default();
         let mut shown = 0usize;
@@ -3901,15 +3913,23 @@ impl App {
             } else {
                 line.time.as_str()
             };
+            job.append(time, 0.0, mono(DIM(), Color32::TRANSPARENT));
+            job.append("  ", 0.0, mono(DIM(), Color32::TRANSPARENT));
+            if line.level.is_empty() {
+                job.append("       ", 0.0, mono(DIM(), Color32::TRANSPARENT));
+            } else {
+                job.append(
+                    &format!(" {:<5} ", line.level),
+                    0.0,
+                    mono(lc, lc.gamma_multiply(0.12)),
+                );
+            }
+            job.append(" ", 0.0, mono(DIM(), Color32::TRANSPARENT));
+            job.append(&line.text, 0.0, mono(TEXT(), Color32::TRANSPARENT));
+            job.append("\n", 0.0, mono(TEXT(), Color32::TRANSPARENT));
             let level = format!("{:<5}", line.level);
-            job.append(time, 0.0, mono(DIM()));
-            job.append(" ", 0.0, mono(DIM()));
-            job.append(&level, 0.0, mono(lc));
-            job.append(" ", 0.0, mono(MUTED()));
-            job.append(&line.text, 0.0, mono(TEXT()));
-            job.append("\n", 0.0, mono(TEXT()));
             text.push_str(time);
-            text.push(' ');
+            text.push_str("  ");
             text.push_str(&level);
             text.push(' ');
             text.push_str(&line.text);

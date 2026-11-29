@@ -228,9 +228,8 @@ fn paint_button(ui: &Ui, rect: Rect, b: &Btn<'_>, resp: &Response) {
     }
 }
 
-pub fn button_at(ui: &mut Ui, rect: Rect, b: Btn<'_>) -> Response {
+pub fn button_at(ui: &mut Ui, id: Id, rect: Rect, b: Btn<'_>) -> Response {
     let sense = if b.enabled { Sense::click() } else { Sense::hover() };
-    let id = ui.next_auto_id();
     let resp = ui.interact(rect, id, sense);
     let resp = if let Some(tip) = b.tip {
         resp.on_hover_text(tip)
@@ -245,14 +244,23 @@ pub fn button_at(ui: &mut Ui, rect: Rect, b: Btn<'_>) -> Response {
 }
 
 pub fn button(ui: &mut Ui, b: Btn<'_>) -> Response {
-    let (rect, _) =
+    let (rect, allocated) =
         ui.allocate_exact_size(Vec2::new(b.natural_width(), b.height), Sense::hover());
-    button_at(ui, rect, b)
+    // Reuse the allocation's id: ui.next_auto_id() is the id the *next*
+    // allocation will claim, so using it here lets the following widget
+    // overwrite this button's click registration.
+    button_at(ui, allocated.id, rect, b)
 }
 
-pub fn icon_button_at(ui: &mut Ui, rect: Rect, icon: Icon, tip: &str, enabled: bool) -> Response {
+pub fn icon_button_at(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    icon: Icon,
+    tip: &str,
+    enabled: bool,
+) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let id = ui.next_auto_id();
     let resp = ui.interact(rect, id, sense).on_hover_text(tip);
     if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -282,9 +290,9 @@ pub fn icon_button_at(ui: &mut Ui, rect: Rect, icon: Icon, tip: &str, enabled: b
 }
 
 pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, enabled: bool) -> Response {
-    let (rect, _) =
+    let (rect, allocated) =
         ui.allocate_exact_size(Vec2::new(theme::CONTROL_H, theme::CONTROL_H), Sense::hover());
-    icon_button_at(ui, rect, icon, tip, enabled)
+    icon_button_at(ui, allocated.id, rect, icon, tip, enabled)
 }
 
 pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
