@@ -4378,16 +4378,17 @@ fn smooth_curve(pts: &[Pos2], subdiv: usize) -> Vec<Pos2> {
 
 fn fill_under(p: &egui::Painter, curve: &[Pos2], bottom: f32, color: Color32) {
     let top = color.gamma_multiply(0.22);
-    let base = color.gamma_multiply(0.03);
+    let fade = color.gamma_multiply(0.03);
     let mut mesh = egui::Mesh::default();
     for seg in curve.windows(2) {
         let (a, b) = (seg[0], seg[1]);
-        let i0 = mesh.colored_vertex(a, top);
-        let i1 = mesh.colored_vertex(b, top);
-        let i2 = mesh.colored_vertex(Pos2::new(b.x, bottom), base);
-        let i3 = mesh.colored_vertex(Pos2::new(a.x, bottom), base);
-        mesh.add_triangle(i0, i1, i2);
-        mesh.add_triangle(i0, i2, i3);
+        let i0 = mesh.vertices.len() as u32;
+        mesh.colored_vertex(a, top);
+        mesh.colored_vertex(b, top);
+        mesh.colored_vertex(Pos2::new(b.x, bottom), fade);
+        mesh.colored_vertex(Pos2::new(a.x, bottom), fade);
+        mesh.add_triangle(i0, i0 + 1, i0 + 2);
+        mesh.add_triangle(i0, i0 + 2, i0 + 3);
     }
     p.add(egui::Shape::mesh(mesh));
 }
