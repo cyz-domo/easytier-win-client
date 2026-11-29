@@ -7,9 +7,9 @@
   <p>
     <a href="#-核心特性">核心特性</a> ·
     <a href="#-系统要求与安装">安装使用</a> ·
-    <a href="#-双运行架构">架构设计</a> ·
-    <a href="#-本地开发与构建">从源码构建</a> ·
-    <a href="#-macOS-客户端特性对标">特性对标</a> ·
+    <a href="#-架构设计">架构设计</a> ·
+    <a href="#-构建与开发">构建与开发</a> ·
+    <a href="#-macos-客户端特性对标">特性对标</a> ·
     <a href="#-文档导航">文档导航</a>
   </p>
 </div>
@@ -18,57 +18,103 @@
 
 ## 🌟 核心特性
 
+- **原生桌面界面**：基于 `egui` / `eframe` 直接绘制，无 WebView2、无内嵌浏览器，启动快、常驻内存低。
 - **可视化多网络管理**：支持独立创建、配置、切换和管理多个虚拟网络，配置与状态独立隔离。
-- **双模运行引擎**：
-  - **便携模式 (Compat Mode)**：无需管理员安装，开箱即用，直接管理用户态 Core 进程。
-  - **系统服务模式 (Windows Service)**：集成 `EasyTierService` 后台常驻，电脑开机自启、无人值守运行，即使关闭客户端窗口，网络依然稳定在线。
-- **全方位状态看板**：
-  - **对等节点拓扑 (Peers)**：即时查看在线节点、P2P 直连/中继路径、延迟毫秒数、隧道协议（TCP/UDP/QUIC/FakeTCP）与丢包率。
-  - **智能路由表 (Routes)**：掌握整网路由代价与跃点。
-  - **累计与实时流量统计**：网络重连或重启不丢失传输流量统计。
-- **TOML 原生互通**：表单界面与标准 TOML 配置文件无缝双向互通，支持一键导入、导出、复制到剪贴板，格式与官方命令行及 [easytier-macos](https://github.com/socoldkiller/easytier-macos) 完全兼容。
-- **远程管理与配置下发 (Remote RPC)**：可在局域网内通过 RPC 安全发现并远程修改其他 EasyTier 节点的配置。
-- **自动自愈看门狗 (Watchdog)**：后台服务内置 10 秒级智能巡检与退避恢复机制，若内核因系统网络抖动异常退出，系统将自动拉起恢复。
-- **系统托盘集成**：点击最小化静默运行至 Windows 任务栏通知区域，避免误关中断网络。
+- **系统服务模式 (Windows Service)**：集成 `EasyTierService` 后台常驻，电脑开机自启、无人值守运行，即使关闭客户端窗口，网络依然稳定在线。
+- **七页状态看板**：
+  - **状态**：当前网络的虚拟 IP、连接阶段与关键指标。
+  - **流量**：累计与实时速率统计，网络重连或服务重启不丢失传输流量统计。
+  - **成员 (Peers)**：在线节点、P2P 直连/中继路径、延迟毫秒数、隧道协议（TCP/UDP/QUIC/FakeTCP）。
+  - **路由 (Routes)**：整网路由代价与跃点。
+  - **配置**：表单与 TOML 双向互通，支持从剪贴板导入与复制。
+  - **日志**：实时日志查看，支持选中复制。
+  - **设置**：内核代理（直连/自定义）、本地代理进程检测、开机自启等。
+- **TOML 原生互通**：表单界面与标准 TOML 配置文件无缝双向互通，一键导入、导出、复制到剪贴板，格式与官方命令行及 [easytier-macos](https://github.com/socoldkiller/easytier-macos) 完全兼容。
+- **公共节点选择器**：内置 EasyTier 官方公共节点，并自动拉取公共节点列表（在线状态、延迟、可用率），一键选用。
+- **服务自愈与一键重启**：后台服务心跳巡检，若服务卡死或状态异常，可在界面内一键重启并自动恢复共享服务。
+- **系统托盘集成**：最小化后静默运行至任务栏通知区域，随时唤起或退出。
 
 ---
 
 ## 💻 系统要求与安装
 
 ### 系统要求
-- Windows 10 (1809+) 或 Windows 11（推荐）
+- Windows 10 (1809+) 或 Windows 11
 - 架构：`x86_64` (Intel/AMD) 或 `aarch64` (ARM64)
-- 运行环境：默认使用系统自带的 **Microsoft Edge WebView2 Runtime**（Win11 自带、Win10 已全面更新预装；若系统无 WebView2，可下载自带内核的**完全脱机独立版**）
+- 无需额外运行库：客户端为原生程序，**不再依赖 WebView2**；`easytier-service` 与 `easytier-core` 随安装包提供。
 
-### 安装与版本选择指南
-前往 **[Releases](https://github.com/cyz-domo/easytier-win-client/releases)** 页面获取发布包：
+### 安装与版本选择
+
+前往 **[Releases](https://github.com/cyz-domo/easytier-win-client/releases)** 页面，或在 Actions 的 `Native UI Package` 工作流运行记录中下载构建产物：
 
 | 版本文件 | 推荐场景 | 说明 |
 | :--- | :--- | :--- |
-| **`EasyTier_*_x64-setup.exe`** | 绝大多数用户（首选） | 标准安装包（~29MB），自动配置后台服务与防火墙，支持开机免登录自连。 |
-| **`easytier-win-client_x64_portable.zip`** | 个人日常便携使用 | 标准绿色免安装版（~43MB），解压直接使用，无系统残留。 |
-| **`EasyTier_*_x64-setup_offline.exe`** | 纯内网/隔离机房 | 离线安装包（~235MB），内嵌完整 WebView2 运行时，无需外网连接。 |
-| **`easytier-win-client_x64_portable_standalone.zip`** | 纯净虚拟机/精简版 Windows | 完全脱机独立版（~430MB），随包附带固定版本（fixed version）WebView2 内核（解压后约 860MB），无 Edge/无 WebView2 环境直接开箱即用。 |
+| **`EasyTier-Native-<版本>-x64-setup.exe`** | 绝大多数用户（首选） | 标准安装包，注册并托管 `EasyTierService` 后台服务，支持开机自启。 |
+| **`EasyTier-Native-<版本>-arm64-setup.exe`** | Windows on ARM 设备 | ARM64 架构安装包。 |
+| **`easytier-native-ui_x64_portable.zip`** | 便携试用 | 解压即用的绿色包，内含 UI、服务端与 EasyTier 内核。 |
+
+> 上一代 Tauri / WebView2 版本的客户端已归档在 `backup/main-tauri-0.1.5` 分支与历史 Releases 中，不再作为主线维护。
 
 ---
 
-## 🏗️ 双运行架构
+## 🏗️ 架构设计
 
 ```text
-React 18 + Fluent UI (前端界面)
-        │ 
-        │ Tauri IPC
+egui 原生界面 (eframe / glow，单进程桌面应用)
+        │
+        │ Named Pipe (\\.\pipe\EasyTierService，ACL 受限)
         ▼
-Tauri Rust 适配层 (单例控制 / 权限探测 / Job Object 管理)
-   ├── [便携模式] ──> 直接唤起 easytier-core.exe (管道日志收集)
-   └── [服务模式] ──> Named Pipe (安全 ACL) ──> EasyTierService (SYSTEM)
-                                                    │
-                                                    ▼
-                                            easytier-core.exe
-                                  (Wintun.dll / WinDivert64.sys / Packet.dll)
+easytier-service.exe (Windows Service，SYSTEM 权限，开机自启)
+        │
+        │ 进程管理与日志采集
+        ▼
+easytier-core.exe
+(Wintun.dll / WinDivert64.sys / Packet.dll)
 ```
 
-详细全景架构思维导图与缺陷深度审计报告请参阅：[docs/architecture-audit-and-roadmap.md](docs/architecture-audit-and-roadmap.md)。
+- **界面层**：原生 Rust 桌面程序，直接与命名管道通信，无前端运行时与 Tauri IPC 层。
+- **服务层**：`easytier-service` 以 Windows 服务身份常驻，统一管理一个或多个 `easytier-core` 实例，并向 UI 暴露状态、日志与配置同步接口。
+- **内核层**：EasyTier 官方内核，负责实际组网、加密与流量转发。
+
+更早期的架构审计与演进记录请参阅：[docs/architecture-audit-and-roadmap.md](docs/architecture-audit-and-roadmap.md)。
+
+---
+
+## 🛠️ 构建与开发
+
+### 通过 GitHub Actions（推荐）
+
+| 工作流 | 触发方式 | 产出 |
+| :--- | :--- | :--- |
+| **Native UI** | 手动 `Run workflow` | 仅编译 UI 单文件 `easytier-native-ui.exe`（x64），用于快速验证新代码；配合已安装的服务即可直接运行 |
+| **Native UI Package** | 手动 `Run workflow` | UI + 服务端 + 内核 → NSIS 安装包与便携包（x64 / arm64） |
+| **Check** | `main` 推送 / PR | `src-tauri` 与服务端检查、`native-ui` 的 `cargo check`、旧前端编解码测试 |
+
+日常迭代优先用 `Native UI`：它只构建 UI，产物可搭配本机已安装的服务直接测试。
+
+### 本地构建
+
+需要 Rust (MSVC)、Visual Studio Build Tools 与 EasyTier 的构建依赖（protoc、VC-LTL 等）：
+
+```powershell
+# 仅构建原生 UI
+cargo build --release --manifest-path native-ui/Cargo.toml --target x86_64-pc-windows-msvc
+
+# 构建后台服务
+cargo build --release --manifest-path src-tauri/Cargo.toml --bin easytier-service --target x86_64-pc-windows-msvc
+```
+
+旧版 Tauri 前端与完整本地打包脚本（`npm ci` / `scripts/build-release.ps1`）仍保留，仅供归档参考，详见 [docs/BUILD.md](docs/BUILD.md)。
+
+### 仓库结构
+
+```text
+native-ui/       原生 egui 客户端（UI + 安装脚本）
+src-tauri/       后台服务端，以及归档的旧 Tauri GUI（lib + bin）
+core-stage/      EasyTier 内核运行时文件
+scripts/         构建、监控与测试辅助脚本
+docs/            设计、审计与构建文档
+```
 
 ---
 
@@ -78,53 +124,22 @@ Tauri Rust 适配层 (单例控制 / 权限探测 / Job Object 管理)
 
 | 能力模块 | macOS 客户端 (`easytier-macos`) | Windows 客户端 (`easytier-win-client`) | 规划进展 |
 | :--- | :--- | :--- | :--- |
-| **界面体系** | SwiftUI 原生窗口 | Tauri 2 (WebView2 + React 18 + TypeScript) | 已落地 |
+| **界面体系** | SwiftUI 原生窗口 | egui / eframe 原生窗口 | 已落地 |
 | **后台模式** | launchd + Privileged Helper 守护进程 | Windows Service (`EasyTierService`) + SCM 调度 | 已落地 |
-| **配置互通** | EasyTier 标准 TOML Document | 规范化双向 TOML 编解码器 | 已对齐 |
-| **自愈恢复** | 笔记本睡眠唤醒网络自动恢复 | 服务看门狗 Watchdog 自动重连 | 规划电源广播感知 |
-| **托盘速览** | 菜单栏常驻图标，点击弹出状态/IP面板 | 任务栏托盘图标，右键支持恢复/退出 | 规划轻量托盘卡片 |
-| **流量监控** | 实时 1 秒级动态面积图 (Area Chart) | 节点级累计流量统计与连接速率显示 | 规划实时波形图表 |
-| **远程改名** | 双击设备列表直接 RPC 远端改名 | Remote RPC 配置编辑对话框 | 优化为行内双击交互 |
-| **公网发布** | HTTPS Ingress + Let's Encrypt 自动化证书 | 端口映射与 WireGuard Portal 支持 | 纳入长期规划 |
-
----
-
-## 🛠️ 本地开发与构建
-
-### 开发依赖
-- **Node.js** ≥ 20 与 npm
-- **Rust (MSVC)**：`x86_64-pc-windows-msvc` 工具链
-- **Visual Studio Build Tools** (含 C++ MSVC 编译器与 Windows SDK)
-- **protoc**（EasyTier protobuf 依赖）
-
-### 常用命令
-
-```powershell
-# 1. 安装前端依赖
-npm ci
-
-# 2. 前端单元测试 (TOML 编解码器验证)
-npm run test:codec
-
-# 3. 前端编译检查 (tsc + vite)
-npm run build
-
-# 4. 启动本地桌面开发预览
-npm run tauri dev
-
-# 5. 本地打包一键构建 (安装包 + 便携包)
-powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1
-```
-
-构建排错与离线依赖配置指南详见 [docs/BUILD.md](docs/BUILD.md)。
+| **配置互通** | EasyTier 标准 TOML Document | 规范化双向 TOML 编解码器 + 剪贴板导入 | 已对齐 |
+| **自愈恢复** | 笔记本睡眠唤醒网络自动恢复 | 服务心跳巡检 + 一键重启恢复 | 已落地 |
+| **托盘速览** | 菜单栏常驻图标，点击弹出状态/IP面板 | 任务栏托盘图标，支持唤起/退出 | 已落地 |
+| **流量监控** | 实时动态面积图 (Area Chart) | 累计与实时速率统计 | 规划面积图 |
+| **远程改名** | 双击设备列表直接 RPC 远端改名 | Remote RPC 配置编辑 | 规划中 |
+| **公网发布** | HTTPS Ingress + Let's Encrypt 自动化证书 | 公共节点选择器 / 端口映射 | 部分落地 |
 
 ---
 
 ## 📚 文档导航
 
-- **[架构思维导图、缺陷审计与演进方案](docs/architecture-audit-and-roadmap.md)**：包含系统的 Mermaid 全景思维导图、代码缺陷审计、修复记录与长线规划。
+- **[架构思维导图、缺陷审计与演进方案](docs/architecture-audit-and-roadmap.md)**：Tauri 时期的系统全景思维导图、代码缺陷审计与长线规划，作为历史参考。
 - **[Windows 客户端基础设计文档](docs/windows-client-design.md)**：初代客户端协议边界与运行时规划。
-- **[本地构建与打包指南](docs/BUILD.md)**：涵盖 VC-LTL、YY-Thunks 与 protoc 环境变量配置。
+- **[本地构建与打包指南](docs/BUILD.md)**：VC-LTL、YY-Thunks 与 protoc 环境变量配置（旧版 Tauri 构建链）。
 
 ---
 
