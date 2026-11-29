@@ -4031,7 +4031,7 @@ impl App {
         let mut layouter = |ui: &egui::Ui, _buffer: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut laid = job.clone();
             laid.wrap.max_width = wrap_width;
-            ui.fonts(|f| f.layout_job(laid))
+            ui.painter().layout_job(laid)
         };
         let hint = if self.logs.is_empty() {
             "暂无日志；启动网络后将显示内核日志"
