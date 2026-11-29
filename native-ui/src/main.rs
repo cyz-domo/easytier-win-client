@@ -2471,7 +2471,7 @@ impl App {
                     peer.ip.clone()
                 }
             } else {
-                peer.hostname.clone()
+                short_peer_name(&peer.hostname).to_owned()
             };
             let (route_label, route_color) = route_badge(&peer.cost);
             let accent = if peer.cost == "local" || peer.cost == "0" { ACCENT() } else { route_color };
@@ -2501,6 +2501,16 @@ impl App {
             txt(&p, Pos2::new(row.left() + row.width() * 0.88, row.center().y), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), FONT_SM, if peer.loss > 1.0 { WARN() } else { MUTED() });
 
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
+            let resp = if !peer.hostname.is_empty() && peer.hostname.chars().count() > 22 {
+                resp.on_hover_text(format!(
+                    "成员：{}\nID：et-{}\n虚拟 IPv4：{}",
+                    peer.hostname,
+                    peer.id,
+                    if peer.ip.is_empty() { "—" } else { &peer.ip },
+                ))
+            } else {
+                resp
+            };
             if resp.clicked() {
                 self.selected_peer = Some(i);
             }
@@ -2619,7 +2629,7 @@ impl App {
             let name = if peer.hostname.is_empty() {
                 if peer.ip.is_empty() { peer.id.clone() } else { peer.ip.clone() }
             } else {
-                peer.hostname.clone()
+                short_peer_name(&peer.hostname).to_owned()
             };
             let (route_label, route_color) = route_badge(&peer.cost);
             let accent = if peer.cost == "local" || peer.cost == "0" { ACCENT() } else { route_color };
@@ -2647,6 +2657,20 @@ impl App {
             txt(&p, Pos2::new(row.left() + row.width() * 0.74, row.center().y), Align2::LEFT_CENTER, truncate(&tunnel, 9), FONT_SM, MUTED());
             txt(&p, Pos2::new(row.left() + row.width() * 0.85, row.center().y), Align2::LEFT_CENTER, truncate(&peer.version, 9), FONT_SM, DIM());
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
+            if !peer.hostname.is_empty()
+                && (peer.hostname.chars().count() > 16
+                    || peer.tunnel.chars().count() > 9
+                    || peer.version.chars().count() > 9)
+            {
+                resp.on_hover_text(format!(
+                    "成员：{}\nID：et-{}\n虚拟 IPv4：{}\n隧道：{}\n版本：{}",
+                    peer.hostname,
+                    peer.id,
+                    if peer.ip.is_empty() { "—" } else { &peer.ip },
+                    tunnel,
+                    peer.version,
+                ));
+            }
         }
 
         if self.status_error.is_none() && (self.peers.is_empty() || shown == 0) {
@@ -2699,28 +2723,45 @@ impl App {
         let routes = self.routes.clone();
         let mut shown = 0;
         for route in routes.iter() {
-            let proxy = route.proxy_cidrs.join(", ");
+            let proxy_full = route.proxy_cidrs.join(", ");
             if !q.is_empty()
                 && !route.ipv4.contains(&q)
                 && !route.hostname.to_lowercase().contains(&q)
                 && !route.next_hop.to_lowercase().contains(&q)
-                && !proxy.to_lowercase().contains(&q)
+                && !proxy_full.to_lowercase().contains(&q)
             {
                 continue;
             }
             shown += 1;
-            let (row, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
+            let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
             let target = if route.ipv4.is_empty() { "—".to_owned() } else { route.ipv4.clone() };
             mono(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, &target, FONT_BASE, TEXT());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.18, row.center().y), Align2::LEFT_CENTER, truncate(&route.hostname, 14), FONT_BASE, MUTED());
+            let host = if route.hostname.is_empty() {
+                "—"
+            } else {
+                short_peer_name(&route.hostname)
+            };
+            txt(&p, Pos2::new(row.left() + row.width() * 0.18, row.center().y), Align2::LEFT_CENTER, truncate(host, 20), FONT_BASE, MUTED());
             let hop = if route.next_hop.is_empty() { "本机" } else { route.next_hop.as_str() };
             txt(&p, Pos2::new(row.left() + row.width() * 0.36, row.center().y), Align2::LEFT_CENTER, truncate(hop, 16), FONT_SM, MUTED());
             txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, format!("{:.0}", route.hops), FONT_SM, MUTED());
             let latency = if route.latency > 0.0 { format!("{:.1} ms", route.latency) } else { "—".to_owned() };
             txt(&p, Pos2::new(row.left() + row.width() * 0.63, row.center().y), Align2::LEFT_CENTER, latency, FONT_SM, lat_color(route.latency.max(0.0) as u32));
-            let proxy = if proxy.is_empty() { "—".to_owned() } else { proxy };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.75, row.center().y), Align2::LEFT_CENTER, truncate(&proxy, 20), FONT_SM, DIM());
+            let proxy_text = match route.proxy_cidrs.len() {
+                0 => "—".to_owned(),
+                1 => route.proxy_cidrs[0].clone(),
+                n => format!("{} +{}", route.proxy_cidrs[0], n - 1),
+            };
+            txt(&p, Pos2::new(row.left() + row.width() * 0.75, row.center().y), Align2::LEFT_CENTER, truncate(&proxy_text, 24), FONT_SM, DIM());
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
+            if route.hostname.chars().count() > 20 || hop.chars().count() > 16 || route.proxy_cidrs.len() > 1 {
+                resp.on_hover_text(format!(
+                    "主机名：{}\n下一跳：{}\n代理网段：{}",
+                    if route.hostname.is_empty() { "—" } else { &route.hostname },
+                    hop,
+                    if proxy_full.is_empty() { "—" } else { &proxy_full },
+                ));
+            }
         }
 
         if shown == 0 {
@@ -3083,17 +3124,6 @@ impl App {
             let n = self.history.len();
             if n >= 2 {
                 let step = plot.width() / (n - 1) as f32;
-                for (i, (rx, _)) in self.history.iter().enumerate() {
-                    let x = plot.left() + step * i as f32;
-                    let y = plot.bottom() - (rx / max).clamp(0.0, 1.0) * plot.height();
-                    p.vline(x, y..=plot.bottom(), Stroke::new(step * 1.4, RX().gamma_multiply(0.10)));
-                }
-                for (i, (_, tx)) in self.history.iter().enumerate() {
-                    let x = plot.left() + step * i as f32;
-                    let y = plot.bottom() - (tx / max).clamp(0.0, 1.0) * plot.height();
-                    p.vline(x, y..=plot.bottom(), Stroke::new(step * 1.4, TX().gamma_multiply(0.12)));
-                }
-
                 let mut rx_pts = Vec::with_capacity(n);
                 let mut tx_pts = Vec::with_capacity(n);
                 for (i, (rx, tx)) in self.history.iter().enumerate() {
@@ -3101,10 +3131,15 @@ impl App {
                     rx_pts.push(Pos2::new(x, plot.bottom() - (rx / max).clamp(0.0, 1.0) * plot.height()));
                     tx_pts.push(Pos2::new(x, plot.bottom() - (tx / max).clamp(0.0, 1.0) * plot.height()));
                 }
-                for seg in rx_pts.windows(2) {
+                let clamp_y = |q: Pos2| Pos2::new(q.x, q.y.clamp(plot.top(), plot.bottom()));
+                let rx_curve: Vec<Pos2> = smooth_curve(&rx_pts, 10).into_iter().map(clamp_y).collect();
+                let tx_curve: Vec<Pos2> = smooth_curve(&tx_pts, 10).into_iter().map(clamp_y).collect();
+                fill_under(&p, &rx_curve, plot.bottom(), RX());
+                fill_under(&p, &tx_curve, plot.bottom(), TX());
+                for seg in rx_curve.windows(2) {
                     p.line_segment([seg[0], seg[1]], Stroke::new(1.8, RX()));
                 }
-                for seg in tx_pts.windows(2) {
+                for seg in tx_curve.windows(2) {
                     p.line_segment([seg[0], seg[1]], Stroke::new(1.4, TX().gamma_multiply(0.9)));
                 }
                 if let Some(last) = rx_pts.last() {
@@ -4301,6 +4336,60 @@ fn truncate(text: &str, max_chars: usize) -> String {
         let cut: String = text.chars().take(max_chars.saturating_sub(1)).collect();
         format!("{cut}…")
     }
+}
+
+/// Relay servers share a long `PublicServer_` prefix; hiding it keeps the
+/// distinctive part of each name inside narrow columns.
+fn short_peer_name(name: &str) -> &str {
+    name.strip_prefix("PublicServer_").unwrap_or(name)
+}
+
+fn catmull_rom(a: Pos2, b: Pos2, c: Pos2, d: Pos2, t: f32) -> Pos2 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let mix = |a: f32, b: f32, c: f32, d: f32| {
+        0.5 * (2.0 * b
+            + (-a + c) * t
+            + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+            + (-a + 3.0 * b - 3.0 * c + d) * t3)
+    };
+    Pos2::new(mix(a.x, b.x, c.x, d.x), mix(a.y, b.y, c.y, d.y))
+}
+
+/// Catmull-Rom through `pts`. Uniform x spacing keeps x linear, so only y
+/// can overshoot and the caller clamps it.
+fn smooth_curve(pts: &[Pos2], subdiv: usize) -> Vec<Pos2> {
+    if pts.len() < 2 {
+        return pts.to_vec();
+    }
+    let n = pts.len();
+    let get = |i: isize| pts[i.clamp(0, n as isize - 1) as usize];
+    let mut out = Vec::with_capacity((n - 1) * subdiv + 1);
+    for i in 0..n - 1 {
+        let ii = i as isize;
+        let (a, b, c, d) = (get(ii - 1), get(ii), get(ii + 1), get(ii + 2));
+        for s in 0..subdiv {
+            out.push(catmull_rom(a, b, c, d, s as f32 / subdiv as f32));
+        }
+    }
+    out.push(pts[n - 1]);
+    out
+}
+
+fn fill_under(p: &egui::Painter, curve: &[Pos2], bottom: f32, color: Color32) {
+    let top = color.gamma_multiply(0.22);
+    let base = color.gamma_multiply(0.03);
+    let mut mesh = egui::Mesh::default();
+    for seg in curve.windows(2) {
+        let (a, b) = (seg[0], seg[1]);
+        let i0 = mesh.colored_vertex(a, top);
+        let i1 = mesh.colored_vertex(b, top);
+        let i2 = mesh.colored_vertex(Pos2::new(b.x, bottom), base);
+        let i3 = mesh.colored_vertex(Pos2::new(a.x, bottom), base);
+        mesh.add_triangle(i0, i1, i2);
+        mesh.add_triangle(i0, i2, i3);
+    }
+    p.add(egui::Shape::mesh(mesh));
 }
 
 fn nice_speed_max(peak: f32) -> f32 {
