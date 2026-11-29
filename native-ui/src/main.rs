@@ -1171,6 +1171,50 @@ impl App {
         self.toast(ctx, "已恢复为服务端保存的配置", true);
     }
 
+    fn import_toml_from_clipboard(&mut self, ctx: &egui::Context) {
+        let text = match read_clipboard_text() {
+            Ok(text) => text,
+            Err(err) => {
+                self.toast(ctx, format!("读取剪贴板失败：{err}"), false);
+                return;
+            }
+        };
+        if text.trim().is_empty() {
+            self.toast(ctx, "剪贴板为空，没有可导入的 TOML", false);
+            return;
+        }
+        self.import_toml_text(ctx, &text);
+    }
+
+    fn import_toml_text(&mut self, ctx: &egui::Context, text: &str) {
+        let Some(inst) = self.active_instance().cloned() else {
+            self.toast(ctx, "没有可导入配置的实例", false);
+            return;
+        };
+        let mut imported = match config::decode_toml(text) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.toast(ctx, err, false);
+                return;
+            }
+        };
+        imported.instance_id = inst.id.clone();
+        if !imported.peer_urls.is_empty() {
+            imported.networking_method = 1;
+        }
+        if let Err(err) = config::validate(&imported) {
+            self.toast(ctx, format!("导入失败：{err}"), false);
+            return;
+        }
+        self.toml_extra = config::extras_from_toml(text).unwrap_or_else(|_| empty_toml_extra());
+        self.config = imported;
+        self.toml_editor = config::encode_with_extras(&self.config, &self.toml_extra, true);
+        self.toml_error = None;
+        self.config_dirty = true;
+        self.secret_visible = false;
+        self.toast(ctx, "已从剪贴板导入 TOML，保存配置后生效", true);
+    }
+
     fn open_new_dialog(&mut self) {
         self.new_dialog = Some(NewDialog {
             name: "新网络".to_owned(),
@@ -3149,6 +3193,12 @@ impl App {
         let mut toml_edited = false;
         let mut copy_vip = false;
         let mut copy_remote = false;
+        let mut clipboard_clicked = false;
+        let mut save_clicked = false;
+        let mut reset_clicked = false;
+        let mut clone_clicked = false;
+        let mut delete_clicked = false;
+        let mut copy_clicked = false;
         let vip_now = self.display_ip();
         let remote_port = rpc_text.trim().parse::<u16>().unwrap_or(0);
 
@@ -3166,33 +3216,82 @@ impl App {
         }
 
         card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("实例配置").size(14.0).color(TEXT()));
-                ui.add_space(8.0);
+                ui.label(RichText::new("实例配置").size(14.0).strong().color(TEXT()));
                 if self.config_dirty {
-                    ui.label(RichText::new("有未保存的修改").size(10.5).color(WARN()));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("● 未保存").size(10.0).color(WARN()));
                 }
+                if let Some(busy) = self.busy {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(busy).size(10.5).color(MUTED()));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let save = egui::Button::new(
+                        RichText::new("保存配置").size(11.0).color(Color32::WHITE),
+                    )
+                    .fill(ACCENT())
+                    .min_size(Vec2::new(72.0, 26.0));
+                    if ui.add(save).clicked() {
+                        save_clicked = true;
+                    }
+                    if ui
+                        .add_sized(
+                            [52.0, 26.0],
+                            egui::Button::new(RichText::new("重置").size(11.0)),
+                        )
+                        .on_hover_text("丢弃修改，恢复服务端保存的配置")
+                        .clicked()
+                    {
+                        reset_clicked = true;
+                    }
+                    if ui
+                        .add_sized(
+                            [88.0, 26.0],
+                            egui::Button::new(RichText::new("剪贴板导入").size(11.0)),
+                        )
+                        .on_hover_text("读取剪贴板中的 TOML 并填入表单")
+                        .clicked()
+                    {
+                        clipboard_clicked = true;
+                    }
+                    if ui
+                        .add_sized(
+                            [78.0, 26.0],
+                            egui::Button::new(RichText::new("复制 TOML").size(11.0)),
+                        )
+                        .on_hover_text("复制当前配置到剪贴板")
+                        .clicked()
+                    {
+                        copy_clicked = true;
+                    }
+                });
             });
-            ui.add_space(10.0);
 
+            section_title(ui, "基本信息");
             changed |= text_row(ui, "实例名称", &mut instance_name, "用于区分多个网络实例");
             changed |= text_row(ui, "网络名称", &mut cfg.network_name, "同一网络名称 + 密钥才能互联");
 
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [96.0, 26.0],
-                    egui::Label::new(RichText::new("网络密钥").size(11.5).color(MUTED())),
-                );
-                let w = (ui.available_width() - 60.0).max(120.0);
-                let resp = ui.add_sized(
-                    [w, 26.0],
-                    egui::TextEdit::singleline(&mut cfg.network_secret)
-                        .password(!secret_visible)
-                        .hint_text("用于验证节点归属"),
-                );
-                changed |= resp.changed();
+                form_label(ui, "网络密钥");
+                let w = (ui.available_width() - 56.0).max(120.0);
+                changed |= ui
+                    .add_sized(
+                        [w, FORM_ROW_H],
+                        egui::TextEdit::singleline(&mut cfg.network_secret)
+                            .password(!secret_visible)
+                            .hint_text("用于验证节点归属"),
+                    )
+                    .changed();
                 if ui
-                    .small_button(if secret_visible { "隐藏" } else { "显示" })
+                    .add_sized(
+                        [50.0, FORM_ROW_H],
+                        egui::Button::new(
+                            RichText::new(if secret_visible { "隐藏" } else { "显示" })
+                                .size(11.0),
+                        ),
+                    )
                     .clicked()
                 {
                     secret_visible = !secret_visible;
@@ -3200,115 +3299,133 @@ impl App {
             });
             changed |= text_row(ui, "主机名", &mut cfg.hostname, "本机在虚拟网中的名称");
 
+            section_title(ui, "组网与地址");
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [96.0, 26.0],
-                    egui::Label::new(RichText::new("组网方式").size(11.5).color(MUTED())),
+                form_label(ui, "组网方式");
+                let method = if cfg.networking_method == 2 { 1 } else { 0 };
+                if let Some(picked) =
+                    segmented(ui, "config-method", &["指定节点", "独立网络"], method)
+                {
+                    cfg.networking_method = if picked == 1 { 2 } else { 1 };
+                    changed = true;
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(if cfg.networking_method == 2 {
+                        "仅监听，其他节点主动接入"
+                    } else {
+                        "主动连接公共服务器或指定节点"
+                    })
+                    .size(10.0)
+                    .color(DIM()),
                 );
-                if ui
-                    .selectable_label(cfg.networking_method == 2, "独立网络")
-                    .clicked()
-                {
-                    cfg.networking_method = 2;
-                    changed = true;
-                }
-                if ui
-                    .selectable_label(cfg.networking_method != 2, "指定节点")
-                    .clicked()
-                {
-                    cfg.networking_method = 1;
-                    changed = true;
-                }
             });
             if cfg.networking_method != 2 {
                 let toggle = if self.peer_urls_open { "收起" } else { "展开" };
                 ui.horizontal(|ui| {
-                    let header = ui.add(
-                        egui::Button::new(
-                            RichText::new(format!("公共服务器（{}） · {toggle}", cfg.peer_urls.len()))
-                                .size(11.5)
+                    ui.add_space(FORM_LABEL_W);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!(
+                                    "公共服务器 {} · {toggle}",
+                                    cfg.peer_urls.len()
+                                ))
+                                .size(11.0)
                                 .color(MUTED()),
+                            )
+                            .frame(false),
                         )
-                        .frame(false),
-                    );
-                    if header.clicked() {
+                        .clicked()
+                    {
                         self.peer_urls_open = !self.peer_urls_open;
                     }
-                    ui.add_space(4.0);
                     if ui.small_button("浏览公共节点").clicked() {
                         open_picker = true;
                     }
                 });
                 if self.peer_urls_open {
-                    changed |= string_list(ui, &mut cfg.peer_urls, "tcp://192.168.1.10:11010");
+                    ui.horizontal(|ui| {
+                        ui.add_space(FORM_LABEL_W);
+                        ui.vertical(|ui| {
+                            changed |= string_list(
+                                ui,
+                                &mut cfg.peer_urls,
+                                "tcp://192.168.1.10:11010",
+                            );
+                        });
+                    });
                 }
             }
 
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [96.0, 26.0],
-                    egui::Label::new(RichText::new("虚拟 IPv4").size(11.5).color(MUTED())),
-                );
-                let w = (ui.available_width() - 200.0).max(110.0);
-                let resp = ui.add_sized(
-                    [w, 26.0],
-                    egui::TextEdit::singleline(&mut cfg.virtual_ipv4)
-                        .interactive(!cfg.dhcp)
-                        .hint_text(if cfg.dhcp { "由 DHCP 自动分配" } else { "10.126.126.1" }),
-                );
-                changed |= resp.changed();
-                ui.label(RichText::new("/").size(12.0).color(MUTED()));
+                form_label(ui, "虚拟 IPv4");
+                let w = (ui.available_width() - 218.0).max(110.0);
                 changed |= ui
-                    .add(
+                    .add_sized(
+                        [w, FORM_ROW_H],
+                        egui::TextEdit::singleline(&mut cfg.virtual_ipv4)
+                            .interactive(!cfg.dhcp)
+                            .hint_text(if cfg.dhcp {
+                                "由 DHCP 自动分配"
+                            } else {
+                                "10.126.126.1"
+                            }),
+                    )
+                    .changed();
+                ui.label(RichText::new("/").size(12.0).color(DIM()));
+                changed |= ui
+                    .add_sized(
+                        [52.0, FORM_ROW_H],
                         egui::DragValue::new(&mut cfg.network_length)
                             .range(1..=32)
                             .speed(1.0),
                     )
                     .changed();
+                ui.add_space(6.0);
                 if switch(ui, cfg.dhcp) {
                     cfg.dhcp = !cfg.dhcp;
                     changed = true;
                 }
-                ui.label(RichText::new("DHCP").size(11.5).color(MUTED()));
-                if ui
-                    .small_button("复制")
-                    .on_hover_text("复制当前虚拟 IP")
-                    .clicked()
-                {
-                    copy_vip = true;
-                }
+                ui.label(RichText::new("DHCP").size(11.0).color(MUTED()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("复制")
+                        .on_hover_text("复制当前实际虚拟 IP")
+                        .clicked()
+                    {
+                        copy_vip = true;
+                    }
+                });
             });
 
-            ui.add_space(10.0);
-            ui.label(RichText::new("实例与运行").size(12.0).color(TEXT()));
-            ui.add_space(2.0);
+            section_title(ui, "实例与运行");
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [96.0, 26.0],
-                    egui::Label::new(RichText::new("RPC 端口").size(11.5).color(MUTED())),
-                );
-                let resp = ui.add_sized(
-                    [90.0, 26.0],
-                    egui::TextEdit::singleline(&mut rpc_text).hint_text("15888"),
-                );
-                changed |= resp.changed();
+                form_label(ui, "RPC 端口");
+                changed |= ui
+                    .add_sized(
+                        [96.0, FORM_ROW_H],
+                        egui::TextEdit::singleline(&mut rpc_text).hint_text("15888"),
+                    )
+                    .changed();
+                ui.add_space(6.0);
+                ui.label(RichText::new("远程管理门户端口").size(10.0).color(DIM()));
             });
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [96.0, 26.0],
-                    egui::Label::new(RichText::new("开机自启").size(11.5).color(MUTED())),
-                );
+                form_label(ui, "开机自启");
                 if switch(ui, auto_start) {
                     auto_start = !auto_start;
                     changed = true;
                 }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("随系统启动自动运行该网络")
+                        .size(10.0)
+                        .color(DIM()),
+                );
             });
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [96.0, 26.0],
-                    egui::Label::new(RichText::new("远程管理").size(11.5).color(MUTED())),
-                );
+                form_label(ui, "远程管理");
                 if switch(ui, remote) {
                     remote = !remote;
                     if remote && whitelist.trim().is_empty() {
@@ -3318,6 +3435,12 @@ impl App {
                     }
                     changed = true;
                 }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("通过虚拟网访问本机 RPC 门户")
+                        .size(10.0)
+                        .color(DIM()),
+                );
             });
             if remote {
                 changed |= text_row(
@@ -3327,7 +3450,7 @@ impl App {
                     "EasyTier 虚拟网段，如 10.126.126.0/24（逗号分隔）",
                 );
                 ui.horizontal(|ui| {
-                    ui.add_space(96.0);
+                    ui.add_space(FORM_LABEL_W);
                     if !vip_now.is_empty() && remote_port > 0 {
                         ui.label(
                             RichText::new(format!("远端 RPC 地址：{vip_now}:{remote_port}"))
@@ -3344,13 +3467,13 @@ impl App {
                     } else {
                         ui.label(
                             RichText::new("启动网络获取虚拟 IP 后，远端可用 虚拟IP:RPC端口 访问")
-                                .size(10.5)
+                                .size(10.0)
                                 .color(DIM()),
                         );
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.add_space(96.0);
+                    ui.add_space(FORM_LABEL_W);
                     ui.label(
                         RichText::new(
                             "门户监听 0.0.0.0，仅白名单网段可访问；修改后需保存并重启网络生效。",
@@ -3361,10 +3484,7 @@ impl App {
                 });
             }
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [96.0, 26.0],
-                    egui::Label::new(RichText::new("内核日志").size(11.5).color(MUTED())),
-                );
+                form_label(ui, "内核日志");
                 let levels = [
                     ("默认", ""),
                     ("off", "off"),
@@ -3374,32 +3494,46 @@ impl App {
                     ("debug", "debug"),
                     ("trace", "trace"),
                 ];
-                for (label, value) in levels.iter() {
-                    if ui.selectable_label(level == *value, *label).clicked() {
-                        level = (*value).to_owned();
-                        changed = true;
-                    }
+                let labels: Vec<&str> = levels.iter().map(|(label, _)| *label).collect();
+                let selected = levels
+                    .iter()
+                    .position(|(_, value)| value == &level.as_str())
+                    .unwrap_or(0);
+                if let Some(picked) =
+                    segmented(ui, "config-console-level", &labels, selected)
+                {
+                    level = levels[picked].1.to_owned();
+                    changed = true;
                 }
             });
         });
 
-        ui.add_space(8.0);
-        if ui
-            .button(if show_advanced {
-                "收起高级设置"
-            } else {
-                "展开高级设置"
-            })
-            .clicked()
-        {
-            show_advanced = !show_advanced;
-        }
+        ui.add_space(10.0);
+        ui.vertical_centered(|ui| {
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(if show_advanced {
+                            "收起高级设置"
+                        } else {
+                            "展开高级设置"
+                        })
+                        .size(11.0)
+                        .color(MUTED()),
+                    )
+                    .frame(false),
+                )
+                .clicked()
+            {
+                show_advanced = !show_advanced;
+            }
+        });
 
         if show_advanced {
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("监听与转发").size(14.0).color(TEXT()));
-                ui.add_space(2.0);
+                ui.label(RichText::new("监听与转发").size(14.0).strong().color(TEXT()));
+                ui.add_space(6.0);
                 ui.label(RichText::new("监听器").size(11.0).color(MUTED()));
                 changed |= string_list(ui, &mut cfg.listener_urls, "tcp://0.0.0.0:11010");
                 ui.add_space(6.0);
@@ -3414,8 +3548,10 @@ impl App {
                 ui.horizontal(|ui| {
                     changed |= opt_toggle_row(ui, "SOCKS5 服务器", &mut cfg.enable_socks5);
                     if cfg.enable_socks5 == Some(true) {
+                        ui.add_space(8.0);
                         changed |= ui
-                            .add(
+                            .add_sized(
+                                [84.0, FORM_ROW_H],
                                 egui::DragValue::new(&mut cfg.socks5_port)
                                     .range(1..=65535)
                                     .speed(1.0),
@@ -3428,8 +3564,10 @@ impl App {
                         changed = true;
                     }
                     if cfg.enable_vpn_portal {
+                        ui.add_space(8.0);
                         changed |= ui
-                            .add(
+                            .add_sized(
+                                [84.0, FORM_ROW_H],
                                 egui::DragValue::new(&mut cfg.vpn_portal_listen_port)
                                     .range(1..=65535)
                                     .speed(1.0),
@@ -3445,14 +3583,10 @@ impl App {
                         "10.14.14.0",
                     );
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [96.0, 26.0],
-                            egui::Label::new(
-                                RichText::new("网段前缀").size(11.5).color(MUTED()),
-                            ),
-                        );
+                        form_label(ui, "网段前缀");
                         changed |= ui
-                            .add(
+                            .add_sized(
+                                [52.0, FORM_ROW_H],
                                 egui::DragValue::new(&mut cfg.vpn_portal_client_network_len)
                                     .range(1..=32)
                                     .speed(1.0),
@@ -3468,7 +3602,8 @@ impl App {
 
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("路由与子网").size(14.0).color(TEXT()));
+                ui.label(RichText::new("路由与子网").size(14.0).strong().color(TEXT()));
+                ui.add_space(6.0);
                 ui.label(RichText::new("子网代理").size(11.0).color(MUTED()));
                 changed |= string_list(ui, &mut cfg.proxy_cidrs, "10.0.0.0/24");
                 ui.add_space(6.0);
@@ -3493,8 +3628,8 @@ impl App {
 
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("协议与性能").size(14.0).color(TEXT()));
-                ui.add_space(4.0);
+                ui.label(RichText::new("协议与性能").size(14.0).strong().color(TEXT()));
+                ui.add_space(6.0);
                 ui.columns(2, |cols| {
                     changed |= bool_toggle_row(&mut cols[0], "延迟优先", &mut cfg.latency_first);
                     changed |= opt_toggle_row(&mut cols[1], "多线程", &mut cfg.multi_thread);
@@ -3560,30 +3695,27 @@ impl App {
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [96.0, 26.0],
-                        egui::Label::new(RichText::new("MTU").size(11.5).color(MUTED())),
-                    );
+                    form_label(ui, "MTU");
                     let mut mtu = cfg.mtu.unwrap_or(0);
                     if ui
-                        .add(egui::DragValue::new(&mut mtu).range(0..=9000).speed(1.0))
+                        .add_sized(
+                            [90.0, FORM_ROW_H],
+                            egui::DragValue::new(&mut mtu).range(0..=9000).speed(1.0),
+                        )
                         .changed()
                     {
                         cfg.mtu = if mtu == 0 { None } else { Some(mtu) };
                         changed = true;
                     }
-                    ui.label(RichText::new("0 = 内核默认").size(10.5).color(DIM()));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("0 = 内核默认").size(10.0).color(DIM()));
                 });
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [96.0, 26.0],
-                        egui::Label::new(
-                            RichText::new("入站限速 B/s").size(11.5).color(MUTED()),
-                        ),
-                    );
+                    form_label(ui, "入站限速 B/s");
                     let mut limit = cfg.instance_recv_bps_limit.unwrap_or(0);
                     if ui
-                        .add(
+                        .add_sized(
+                            [130.0, FORM_ROW_H],
                             egui::DragValue::new(&mut limit)
                                 .range(0..=1_000_000_000u64)
                                 .speed(1024.0),
@@ -3593,7 +3725,8 @@ impl App {
                         cfg.instance_recv_bps_limit = if limit == 0 { None } else { Some(limit) };
                         changed = true;
                     }
-                    ui.label(RichText::new("0 = 不限速").size(10.5).color(DIM()));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("0 = 不限速").size(10.0).color(DIM()));
                 });
                 changed |= text_row(ui, "TUN 接口名", &mut cfg.dev_name, "留空自动生成");
                 changed |= text_row(ui, "凭据文件", &mut cfg.credential_file, "留空使用默认");
@@ -3601,27 +3734,37 @@ impl App {
         }
 
         ui.add_space(10.0);
-        if ui
-            .button(if toml_open {
-                "收起 TOML 源码"
-            } else {
-                "查看 / 编辑 TOML"
-            })
-            .clicked()
-        {
-            toml_open = !toml_open;
-            if !toml_open && toml_error.is_some() {
-                toml_error = None;
-                toml_draft = config::encode_with_extras(&cfg, &toml_extra, true);
-                toml_edited = true;
+        ui.vertical_centered(|ui| {
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(if toml_open {
+                            "收起 TOML 源码"
+                        } else {
+                            "查看 / 编辑 TOML"
+                        })
+                        .size(11.0)
+                        .color(MUTED()),
+                    )
+                    .frame(false),
+                )
+                .on_hover_text("直接粘贴完整 TOML，编辑后自动同步到表单")
+                .clicked()
+            {
+                toml_open = !toml_open;
+                if !toml_open && toml_error.is_some() {
+                    toml_error = None;
+                    toml_draft = config::encode_with_extras(&cfg, &toml_extra, true);
+                    toml_edited = true;
+                }
             }
-        }
+        });
 
         if toml_open {
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("TOML 源码").size(14.0).color(TEXT()));
+                    ui.label(RichText::new("TOML 源码").size(14.0).strong().color(TEXT()));
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new("编辑后自动同步到上方表单；高级设置未覆盖的参数会原样保留")
@@ -3681,37 +3824,32 @@ impl App {
             });
         }
 
-        ui.add_space(10.0);
-        let mut save_clicked = false;
-        let mut reset_clicked = false;
-        let mut clone_clicked = false;
-        let mut delete_clicked = false;
-        let mut copy_clicked = false;
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
             if ui
-                .add(egui::Button::new(RichText::new("保存配置").color(Color32::WHITE)).fill(ACCENT()))
+                .add_sized(
+                    [88.0, 28.0],
+                    egui::Button::new(RichText::new("克隆实例").size(11.5)),
+                )
+                .on_hover_text("以当前配置创建一个新实例")
                 .clicked()
             {
-                save_clicked = true;
-            }
-            if ui.button("重置").clicked() {
-                reset_clicked = true;
-            }
-            if ui.button("复制 TOML").clicked() {
-                copy_clicked = true;
-            }
-            if ui.button("克隆实例").clicked() {
                 clone_clicked = true;
             }
-            if ui
-                .add(egui::Button::new(RichText::new("删除实例").color(ERR())))
-                .clicked()
-            {
-                delete_clicked = true;
-            }
-            if let Some(busy) = self.busy {
-                ui.label(RichText::new(busy).size(11.0).color(MUTED()));
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("删除实例").size(11.5).color(ERR()),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text("移除当前实例及其本地配置")
+                    .clicked()
+                {
+                    delete_clicked = true;
+                }
+            });
         });
         ui.add_space(20.0);
 
@@ -3750,6 +3888,9 @@ impl App {
         }
         if open_picker {
             self.open_public_picker();
+        }
+        if clipboard_clicked {
+            self.import_toml_from_clipboard(&ctx);
         }
         if copy_clicked {
             let mut copy = self.config.clone();
@@ -3878,16 +4019,111 @@ fn switch(ui: &mut egui::Ui, on: bool) -> bool {
     resp.clicked()
 }
 
+const FORM_LABEL_W: f32 = 104.0;
+const FORM_ROW_H: f32 = 28.0;
+
+fn form_label(ui: &mut egui::Ui, text: &str) {
+    ui.add_sized(
+        [FORM_LABEL_W, FORM_ROW_H],
+        egui::Label::new(RichText::new(text).size(11.5).color(MUTED())).halign(egui::Align::LEFT),
+    );
+}
+
+fn section_title(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(14.0);
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+    let p = ui.painter().clone();
+    let cy = rect.center().y;
+    p.circle_filled(Pos2::new(rect.left() + 3.0, cy), 2.5, ACCENT());
+    p.text(
+        Pos2::new(rect.left() + 12.0, cy),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(12.0),
+        TEXT(),
+    );
+    let galley = p.layout_no_wrap(title.to_owned(), FontId::proportional(12.0), TEXT());
+    let line_x = rect.left() + 12.0 + galley.size().x + 10.0;
+    if line_x < rect.right() - 4.0 {
+        p.line_segment(
+            [Pos2::new(line_x, cy), Pos2::new(rect.right(), cy)],
+            Stroke::new(1.0, BORDER().gamma_multiply(0.7)),
+        );
+    }
+    ui.add_space(6.0);
+}
+
+fn segmented(ui: &mut egui::Ui, id: &str, options: &[&str], selected: usize) -> Option<usize> {
+    let widths: Vec<f32> = options
+        .iter()
+        .map(|label| text_w(label, 11.0) + 22.0)
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + 4.0;
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(total, FORM_ROW_H), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(rect, CornerRadius::same(8), CARD_HI());
+    let mut chosen = None;
+    let mut x = rect.left() + 2.0;
+    for (i, label) in options.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            Pos2::new(x, rect.top() + 2.0),
+            Vec2::new(widths[i], FORM_ROW_H - 4.0),
+        );
+        let resp = ui.interact(seg, egui::Id::new((id, i)), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if i == selected {
+            p.rect_filled(seg, CornerRadius::same(6), theme::selection_fill());
+        }
+        p.text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            FontId::proportional(11.0),
+            if i == selected { TEXT() } else { MUTED() },
+        );
+        if resp.clicked() {
+            chosen = Some(i);
+        }
+        x += widths[i];
+    }
+    chosen
+}
+
+fn read_clipboard_text() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let mut last = String::new();
+        for attempt in 0..3 {
+            match clipboard_win::get_clipboard_string() {
+                Ok(text) => return Ok(text),
+                Err(err) => last = format!("{err:?}"),
+            }
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+        Err(last)
+    }
+    #[cfg(not(windows))]
+    {
+        Err("当前平台不支持读取剪贴板".to_owned())
+    }
+}
+
 fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [96.0, 26.0],
-            egui::Label::new(RichText::new(label).size(11.5).color(MUTED())),
-        );
-        let w = ui.available_width().max(120.0);
+        form_label(ui, label);
+        let w = ui.available_width();
         changed = ui
-            .add_sized([w, 26.0], egui::TextEdit::singleline(value).hint_text(hint))
+            .add_sized(
+                [w, FORM_ROW_H],
+                egui::TextEdit::singleline(value).hint_text(hint),
+            )
             .changed();
     });
     changed
@@ -3922,11 +4158,18 @@ fn string_list(ui: &mut egui::Ui, values: &mut Vec<String>, placeholder: &str) -
     let mut remove = None;
     for (i, value) in values.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            let w = (ui.available_width() - 32.0).max(100.0);
+            let w = (ui.available_width() - 36.0).max(100.0);
             changed |= ui
-                .add_sized([w, 26.0], egui::TextEdit::singleline(value).hint_text(placeholder))
+                .add_sized(
+                    [w, FORM_ROW_H],
+                    egui::TextEdit::singleline(value).hint_text(placeholder),
+                )
                 .changed();
-            if ui.small_button("−").clicked() {
+            if ui
+                .add_sized([28.0, FORM_ROW_H], egui::Button::new("−"))
+                .on_hover_text("移除此项")
+                .clicked()
+            {
                 remove = Some(i);
             }
         });
@@ -3935,7 +4178,13 @@ fn string_list(ui: &mut egui::Ui, values: &mut Vec<String>, placeholder: &str) -
         values.remove(i);
         changed = true;
     }
-    if ui.small_button("+ 添加").clicked() {
+    if ui
+        .add_sized(
+            [76.0, 24.0],
+            egui::Button::new(RichText::new("+ 添加").size(11.0)),
+        )
+        .clicked()
+    {
         values.push(String::new());
         changed = true;
     }
@@ -3949,36 +4198,40 @@ fn port_forwards_editor(ui: &mut egui::Ui, forwards: &mut Vec<config::PortForwar
         ui.horizontal(|ui| {
             changed |= ui
                 .add_sized(
-                    [56.0, 26.0],
+                    [56.0, FORM_ROW_H],
                     egui::TextEdit::singleline(&mut fwd.proto).hint_text("tcp"),
                 )
                 .changed();
             changed |= ui
                 .add_sized(
-                    [120.0, 26.0],
+                    [120.0, FORM_ROW_H],
                     egui::TextEdit::singleline(&mut fwd.bind_ip).hint_text("0.0.0.0"),
                 )
                 .changed();
             changed |= ui
                 .add_sized(
-                    [64.0, 26.0],
+                    [64.0, FORM_ROW_H],
                     egui::DragValue::new(&mut fwd.bind_port).range(1..=65535),
                 )
                 .changed();
             ui.label(RichText::new("→").size(12.0).color(MUTED()));
             changed |= ui
                 .add_sized(
-                    [120.0, 26.0],
+                    [120.0, FORM_ROW_H],
                     egui::TextEdit::singleline(&mut fwd.dst_ip).hint_text("10.126.126.1"),
                 )
                 .changed();
             changed |= ui
                 .add_sized(
-                    [64.0, 26.0],
+                    [64.0, FORM_ROW_H],
                     egui::DragValue::new(&mut fwd.dst_port).range(1..=65535),
                 )
                 .changed();
-            if ui.small_button("−").clicked() {
+            if ui
+                .add_sized([28.0, FORM_ROW_H], egui::Button::new("−"))
+                .on_hover_text("移除此条转发")
+                .clicked()
+            {
                 remove = Some(i);
             }
         });
@@ -3987,7 +4240,13 @@ fn port_forwards_editor(ui: &mut egui::Ui, forwards: &mut Vec<config::PortForwar
         forwards.remove(i);
         changed = true;
     }
-    if ui.small_button("+ 添加转发").clicked() {
+    if ui
+        .add_sized(
+            [88.0, 24.0],
+            egui::Button::new(RichText::new("+ 添加转发").size(11.0)),
+        )
+        .clicked()
+    {
         forwards.push(config::PortForward::default());
         changed = true;
     }
