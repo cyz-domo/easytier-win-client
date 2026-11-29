@@ -241,6 +241,10 @@ fn classify_log(line: &str) -> LogLine {
     }
 }
 
+fn is_continuation(line: &str) -> bool {
+    line.starts_with(' ') || line.starts_with('\t')
+}
+
 fn local_hms(stamp: &str) -> Option<String> {
     let body = stamp.trim_end_matches('Z');
     let naive = chrono::NaiveDateTime::parse_from_str(body, "%Y-%m-%dT%H:%M:%S%.f").ok()?;
@@ -1172,6 +1176,32 @@ impl App {
         self.toast(ctx, "已恢复为服务端保存的配置", true);
     }
 
+    /// Multi-line records (e.g. anyhow/panic dumps) continue on indented
+    /// lines with no timestamp of their own; they inherit the time and level
+    /// of the record they belong to so the log stays readable when filtered.
+    fn classify_logs(&self, lines: &[String]) -> Vec<LogLine> {
+        let mut last_time = self.logs.last().map(|l| l.time.clone()).unwrap_or_default();
+        let mut last_level = self.logs.last().map(|l| l.level.clone()).unwrap_or_default();
+        let mut out = Vec::with_capacity(lines.len());
+        for raw in lines {
+            let mut line = classify_log(raw);
+            if line.time.is_empty() && !last_time.is_empty() && is_continuation(raw) {
+                line.time = last_time.clone();
+                if line.level.is_empty() {
+                    line.level = last_level.clone();
+                }
+            } else if line.time.is_empty() {
+                last_time.clear();
+                last_level.clear();
+            } else {
+                last_time = line.time.clone();
+                last_level = line.level.clone();
+            }
+            out.push(line);
+        }
+        out
+    }
+
     fn merge_logs(&mut self, incoming: Vec<LogLine>) {
         if incoming.is_empty() {
             return;
@@ -1837,7 +1867,7 @@ impl App {
                     if Some(instance_id.as_str()) != self.active.as_deref() {
                         continue;
                     }
-                    let incoming: Vec<LogLine> = lines.iter().map(|l| classify_log(l)).collect();
+                    let incoming = self.classify_logs(&lines);
                     self.merge_logs(incoming);
                 }
                 service::Event::Action(result) => {
