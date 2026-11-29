@@ -1210,8 +1210,10 @@ impl App {
         self.config = imported;
         self.toml_editor = config::encode_with_extras(&self.config, &self.toml_extra, true);
         self.toml_error = None;
+        self.config_error = None;
         self.config_dirty = true;
         self.secret_visible = false;
+        self.peer_urls_open = self.config.networking_method != 2 && !self.config.peer_urls.is_empty();
         self.toast(ctx, "已从剪贴板导入 TOML，保存配置后生效", true);
     }
 
