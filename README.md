@@ -5,11 +5,19 @@
   <p><strong>简单、轻量、去中心化的全网状 Mesh 虚拟局域网客户端（Windows 版）</strong></p>
   <p>把散落在家里、办公室、云服务器上的 Windows PC 与设备拉进同一个虚拟局域网，互访就像插在同一台交换机上。</p>
   <p>
+    <img src="https://github.com/cyz-domo/easytier-win-client/actions/workflows/check.yml/badge.svg?branch=main" alt="Check" />
+    <img src="https://img.shields.io/github/v/release/cyz-domo/easytier-win-client" alt="Release" />
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6" alt="Platform" />
+    <img src="https://img.shields.io/badge/license-MIT-blue" alt="License" />
+  </p>
+  <p>
     <a href="#-核心特性">核心特性</a> ·
     <a href="#-系统要求与安装">安装使用</a> ·
+    <a href="#-快速上手">快速上手</a> ·
     <a href="#-架构设计">架构设计</a> ·
     <a href="#-构建与开发">构建与开发</a> ·
     <a href="#-macos-客户端特性对标">特性对标</a> ·
+    <a href="#-常见问题">常见问题</a> ·
     <a href="#-文档导航">文档导航</a>
   </p>
 </div>
@@ -23,7 +31,7 @@
 - **系统服务模式 (Windows Service)**：集成 `EasyTierService` 后台常驻，电脑开机自启、无人值守运行，即使关闭客户端窗口，网络依然稳定在线。
 - **七页状态看板**：
   - **状态**：当前网络的虚拟 IP、连接阶段与关键指标。
-  - **流量**：累计与实时速率统计，网络重连或服务重启不丢失传输流量统计。
+  - **流量**：累计与实时速率统计。
   - **成员 (Peers)**：在线节点、P2P 直连/中继路径、延迟毫秒数、隧道协议（TCP/UDP/QUIC/FakeTCP）。
   - **路由 (Routes)**：整网路由代价与跃点。
   - **配置**：表单与 TOML 双向互通，支持从剪贴板导入与复制。
@@ -31,7 +39,8 @@
   - **设置**：内核代理（直连/自定义）、本地代理进程检测、开机自启等。
 - **TOML 原生互通**：表单界面与标准 TOML 配置文件无缝双向互通，一键导入、导出、复制到剪贴板，格式与官方命令行及 [easytier-macos](https://github.com/socoldkiller/easytier-macos) 完全兼容。
 - **公共节点选择器**：内置 EasyTier 官方公共节点，并自动拉取公共节点列表（在线状态、延迟、可用率），一键选用。
-- **服务自愈与一键重启**：后台服务心跳巡检，若服务卡死或状态异常，可在界面内一键重启并自动恢复共享服务。
+- **服务自愈**：后台服务内置看门狗巡检，内核异常退出会自动拉起；服务自身重启时会优先接管仍存活的内核，保持现有会话与流量统计不中断。
+- **一键恢复**：服务状态异常时可在界面内一键重启服务并恢复共享连接。
 - **系统托盘集成**：最小化后静默运行至任务栏通知区域，随时唤起或退出。
 
 ---
@@ -45,15 +54,26 @@
 
 ### 安装与版本选择
 
-前往 **[Releases](https://github.com/cyz-domo/easytier-win-client/releases)** 页面，或在 Actions 的 `Native UI Package` 工作流运行记录中下载构建产物：
+前往 **[Releases](https://github.com/cyz-domo/easytier-win-client/releases)** 下载正式版本，或在 [Native UI Package](https://github.com/cyz-domo/easytier-win-client/actions/workflows/native-ui-package.yml) 工作流的运行记录中获取构建产物：
 
 | 版本文件 | 推荐场景 | 说明 |
 | :--- | :--- | :--- |
 | **`EasyTier-Native-<版本>-x64-setup.exe`** | 绝大多数用户（首选） | 标准安装包，注册并托管 `EasyTierService` 后台服务，支持开机自启。 |
-| **`EasyTier-Native-<版本>-arm64-setup.exe`** | Windows on ARM 设备 | ARM64 架构安装包。 |
-| **`easytier-native-ui_x64_portable.zip`** | 便携试用 | 解压即用的绿色包，内含 UI、服务端与 EasyTier 内核。 |
+| **`EasyTier-Native-<版本>-arm64-setup.exe`** | Windows on ARM 设备 | ARM64 架构安装包，功能与 x64 版一致。 |
+| **`easytier-native-ui_<arch>_portable.zip`** | 已安装过本客户端的机器 | 绿色包，内含 UI、服务端与内核文件；**不注册服务**，UI 依赖机器上已注册的 `EasyTierService`，适合替换文件或便携维护。 |
 
-> 上一代 Tauri / WebView2 版本的客户端已归档在 `backup/main-tauri-0.1.5` 分支与历史 Releases 中，不再作为主线维护。
+> **从旧版升级**：上一代 Tauri / WebView2 客户端已归档在 `backup/main-tauri-0.1.5` 分支与历史 Releases。安装新包前请先用旧版卸载程序卸载，安装程序会停止并重建 `EasyTierService`，避免新旧客户端并存。
+
+---
+
+## 🚀 快速上手
+
+1. 下载并运行安装包（需要管理员权限），完成安装后启动 **EasyTier 原生客户端**。
+2. 首次启动会自动检测后台服务；若服务未运行，界面会尝试直接启动，权限不足时提示管理员授权。
+3. 在「配置」页填写**网络名称**与**网络密码**（所有设备必须完全一致），或直接从剪贴板导入 TOML 配置。
+4. 选择节点：可直接使用官方公共节点，或通过公共节点选择器挑选在线、低延迟的中继节点。
+5. 保存并启动网络，在「状态」页确认已获取虚拟 IP；其他设备加入同一网络后，即可在「成员」页看到对方并互相访问。
+6. 关闭窗口不会断网：网络由后台服务维持，托盘图标可随时唤起界面或彻底退出。
 
 ---
 
@@ -86,17 +106,20 @@ easytier-core.exe
 
 | 工作流 | 触发方式 | 产出 |
 | :--- | :--- | :--- |
-| **Native UI** | 手动 `Run workflow` | 仅编译 UI 单文件 `easytier-native-ui.exe`（x64），用于快速验证新代码；配合已安装的服务即可直接运行 |
-| **Native UI Package** | 手动 `Run workflow` | UI + 服务端 + 内核 → NSIS 安装包与便携包（x64 / arm64） |
-| **Check** | `main` 推送 / PR | `src-tauri` 与服务端检查、`native-ui` 的 `cargo check`、旧前端编解码测试 |
+| [**Native UI**](https://github.com/cyz-domo/easytier-win-client/actions/workflows/native-ui.yml) | 手动 `Run workflow` | 仅编译 UI 单文件 `easytier-native-ui.exe`（x64），用于快速验证新代码；配合已安装的服务即可直接运行 |
+| [**Native UI Package**](https://github.com/cyz-domo/easytier-win-client/actions/workflows/native-ui-package.yml) | 手动 `Run workflow` | UI + 服务端 + 内核 → NSIS 安装包与便携包（x64 / arm64）；填写 `release_tag` 时自动创建 GitHub Release |
+| [**Check**](https://github.com/cyz-domo/easytier-win-client/actions/workflows/check.yml) | `main` 推送 / PR | `src-tauri` 与服务端检查、`native-ui` 的 `cargo check`、旧前端编解码测试 |
 
-日常迭代优先用 `Native UI`：它只构建 UI，产物可搭配本机已安装的服务直接测试。
+日常迭代优先用 **Native UI**：它只构建 UI，产物搭配本机已安装的服务即可直接测试。
 
 ### 本地构建
 
 需要 Rust (MSVC)、Visual Studio Build Tools 与 EasyTier 的构建依赖（protoc、VC-LTL 等）：
 
 ```powershell
+# 快速编译检查（不产出二进制）
+cargo check --manifest-path native-ui/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
+
 # 仅构建原生 UI
 cargo build --release --manifest-path native-ui/Cargo.toml --target x86_64-pc-windows-msvc
 
@@ -127,11 +150,30 @@ docs/            设计、审计与构建文档
 | **界面体系** | SwiftUI 原生窗口 | egui / eframe 原生窗口 | 已落地 |
 | **后台模式** | launchd + Privileged Helper 守护进程 | Windows Service (`EasyTierService`) + SCM 调度 | 已落地 |
 | **配置互通** | EasyTier 标准 TOML Document | 规范化双向 TOML 编解码器 + 剪贴板导入 | 已对齐 |
-| **自愈恢复** | 笔记本睡眠唤醒网络自动恢复 | 服务心跳巡检 + 一键重启恢复 | 已落地 |
+| **自愈恢复** | 笔记本睡眠唤醒网络自动恢复 | 服务看门狗 + 一键重启恢复 | 已落地 |
 | **托盘速览** | 菜单栏常驻图标，点击弹出状态/IP面板 | 任务栏托盘图标，支持唤起/退出 | 已落地 |
 | **流量监控** | 实时动态面积图 (Area Chart) | 累计与实时速率统计 | 规划面积图 |
 | **远程改名** | 双击设备列表直接 RPC 远端改名 | Remote RPC 配置编辑 | 规划中 |
 | **公网发布** | HTTPS Ingress + Let's Encrypt 自动化证书 | 公共节点选择器 / 端口映射 | 部分落地 |
+
+---
+
+## ❓ 常见问题
+
+**提示「后台服务未安装」怎么办？**
+使用安装包重新安装（会自动注册 `EasyTierService`）。服务名为 `EasyTierService`，可在 `services.msc` 中查看状态。
+
+**关闭客户端窗口后网络会断吗？**
+不会。网络由后台服务维持；托盘菜单的「退出」只关闭界面，卸载客户端才会移除服务。
+
+**启动网络成功，但「成员」页看不到其他设备？**
+依次检查：网络名称与密码是否完全一致、所用公共节点是否在线、本机防火墙是否放行 EasyTier 流量。
+
+**升级或彻底卸载要注意什么？**
+升级请使用新安装包覆盖安装，它会先停止并重建服务；彻底卸载请在「应用和功能」中卸载，卸载程序会同时清理服务与内核残留。
+
+**如何查看运行日志？**
+界面「日志」页提供实时日志并支持选中复制，排查连接问题时可先看这里。
 
 ---
 
@@ -143,6 +185,14 @@ docs/            设计、审计与构建文档
 
 ---
 
+## 🙏 致谢
+
+- [EasyTier](https://github.com/EasyTier/EasyTier)：去中心化组网内核。
+- [easytier-macos](https://github.com/socoldkiller/easytier-macos)：交互与功能设计的对标参考。
+- [Wintun](https://www.wintun.net/) 与 [WinDivert](https://github.com/basil00/WinDivert)：虚拟网卡与流量处理驱动。
+
+---
+
 ## 📄 开源许可
 
-本项目遵循 MIT 许可证开原。EasyTier 核心及相关第三方驱动依赖遵循各自的开源许可证。
+本项目遵循 MIT 许可证开源。EasyTier 核心及相关第三方驱动依赖遵循各自的开源许可证。
