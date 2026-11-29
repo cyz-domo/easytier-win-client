@@ -1225,16 +1225,22 @@ fn parse_routes(value: &Value) -> Vec<Route> {
             Route {
                 ipv4: text_field(r, "ipv4"),
                 hostname: text_field(r, "hostname"),
-                proxy_cidrs: r
-                    .get("proxy_cidrs")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                // Cores around 2.6.x print proxy_cidrs as one comma-separated
+                // string; newer ones as a JSON array. Accept both.
+                proxy_cidrs: match r.get("proxy_cidrs") {
+                    Some(Value::String(s)) => s
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                    _ => Vec::new(),
+                },
                 next_hop: if next_host.is_empty() { next_ip } else { next_host },
                 hops: field_number(r, "path_len"),
                 latency: field_number(r, "path_latency"),
