@@ -192,11 +192,14 @@ impl LogFilter {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct LogLine {
     time: String,
     level: String,
     text: String,
 }
+
+const LOG_CAP: usize = 2000;
 
 fn classify_log(line: &str) -> LogLine {
     let trimmed = line.trim();
@@ -1171,6 +1174,23 @@ impl App {
         self.toast(ctx, "已恢复为服务端保存的配置", true);
     }
 
+    fn merge_logs(&mut self, incoming: Vec<LogLine>) {
+        if incoming.is_empty() {
+            return;
+        }
+        let mut start = 0;
+        if let Some(last) = self.logs.last() {
+            if let Some(pos) = incoming.iter().rposition(|line| line == last) {
+                start = pos + 1;
+            }
+        }
+        self.logs.extend_from_slice(&incoming[start..]);
+        if self.logs.len() > LOG_CAP {
+            let drop = self.logs.len() - LOG_CAP;
+            self.logs.drain(..drop);
+        }
+    }
+
     fn import_toml_from_clipboard(&mut self, ctx: &egui::Context) {
         let text = match read_clipboard_text() {
             Ok(text) => text,
@@ -1826,7 +1846,8 @@ impl App {
                     if Some(instance_id.as_str()) != self.active.as_deref() {
                         continue;
                     }
-                    self.logs = lines.iter().rev().map(|l| classify_log(l)).collect();
+                    let incoming: Vec<LogLine> = lines.iter().map(|l| classify_log(l)).collect();
+                    self.merge_logs(incoming);
                 }
                 service::Event::Action(result) => {
                     self.busy = None;
@@ -3268,6 +3289,26 @@ impl App {
                     {
                         copy_clicked = true;
                     }
+                    if ui
+                        .add_sized(
+                            [46.0, 26.0],
+                            egui::Button::new(RichText::new("删除").size(11.0).color(ERR())),
+                        )
+                        .on_hover_text("移除当前实例及其本地配置")
+                        .clicked()
+                    {
+                        delete_clicked = true;
+                    }
+                    if ui
+                        .add_sized(
+                            [46.0, 26.0],
+                            egui::Button::new(RichText::new("克隆").size(11.0)),
+                        )
+                        .on_hover_text("以当前配置创建一个新实例")
+                        .clicked()
+                    {
+                        clone_clicked = true;
+                    }
                 });
             });
 
@@ -3826,33 +3867,6 @@ impl App {
             });
         }
 
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add_sized(
-                    [88.0, 28.0],
-                    egui::Button::new(RichText::new("克隆实例").size(11.5)),
-                )
-                .on_hover_text("以当前配置创建一个新实例")
-                .clicked()
-            {
-                clone_clicked = true;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("删除实例").size(11.5).color(ERR()),
-                        )
-                        .frame(false),
-                    )
-                    .on_hover_text("移除当前实例及其本地配置")
-                    .clicked()
-                {
-                    delete_clicked = true;
-                }
-            });
-        });
         ui.add_space(20.0);
 
         self.config = cfg;
@@ -3922,6 +3936,40 @@ impl App {
         let w = ui.available_width();
         let p = ui.painter().clone();
 
+        let mono = |color: Color32| egui::TextFormat::simple(FontId::monospace(10.5), color);
+        let mut text = String::new();
+        let mut job = egui::text::LayoutJob::default();
+        let mut shown = 0usize;
+        for line in self.logs.iter().filter(|l| self.log_filter.matches(&l.level)) {
+            let lc = match line.level.as_str() {
+                "INFO" => RX(),
+                "WARN" => WARN(),
+                "ERROR" => ERR(),
+                "DEBUG" => DIM(),
+                _ => MUTED(),
+            };
+            let time = if line.time.is_empty() {
+                "        "
+            } else {
+                line.time.as_str()
+            };
+            let level = format!("{:<5}", line.level);
+            job.append(time, 0.0, mono(DIM()));
+            job.append(" ", 0.0, mono(DIM()));
+            job.append(&level, 0.0, mono(lc));
+            job.append(" ", 0.0, mono(MUTED()));
+            job.append(&line.text, 0.0, mono(TEXT()));
+            job.append("\n", 0.0, mono(TEXT()));
+            text.push_str(time);
+            text.push(' ');
+            text.push_str(&level);
+            text.push(' ');
+            text.push_str(&line.text);
+            text.push('\n');
+            shown += 1;
+        }
+        let mut copy_logs = false;
+
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 540.0), Sense::hover());
         card(&p, r);
         txt(&p, Pos2::new(r.left() + 18.0, r.top() + 16.0), Align2::LEFT_TOP, "运行日志", 14.0, TEXT());
@@ -3950,6 +3998,28 @@ impl App {
             }
             x -= 6.0;
         }
+        x -= 6.0;
+        let copy_w = text_w("复制", 10.0) + 16.0;
+        x -= copy_w;
+        let copy_rect = Rect::from_min_size(Pos2::new(x, r.top() + 14.0), Vec2::new(copy_w, 20.0));
+        let copy_resp = ui
+            .interact(copy_rect, egui::Id::new("log-copy"), Sense::click())
+            .on_hover_text("复制当前筛选下的全部日志");
+        p.rect_filled(copy_rect, CornerRadius::same(10), CARD_HI());
+        txt(
+            &p,
+            copy_rect.center(),
+            Align2::CENTER_CENTER,
+            "复制",
+            10.0,
+            if copy_resp.hovered() { TEXT() } else { MUTED() },
+        );
+        if copy_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if copy_resp.clicked() {
+            copy_logs = true;
+        }
 
         p.line_segment([Pos2::new(r.left() + 18.0, r.top() + 46.0), Pos2::new(r.right() - 18.0, r.top() + 46.0)], Stroke::new(1.0, BORDER()));
 
@@ -3957,47 +4027,41 @@ impl App {
             Pos2::new(r.left() + 18.0, r.top() + 56.0),
             Pos2::new(r.right() - 10.0, r.bottom() - 12.0),
         );
-        let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
-        list_ui.spacing_mut().item_spacing.y = 4.0;
-        let wrap_w = list_rect.width() - 14.0;
-        ScrollArea::vertical()
-            .id_salt(("logs", self.active.as_deref().unwrap_or("")))
-            .auto_shrink([false, false])
-            .show(&mut list_ui, |ui| {
-                ui.set_width(wrap_w);
-                let mut shown = 0;
-                for line in self.logs.iter().filter(|l| self.log_filter.matches(&l.level)) {
-                    let lc = match line.level.as_str() {
-                        "INFO" => RX(),
-                        "WARN" => WARN(),
-                        "ERROR" => ERR(),
-                        "DEBUG" => DIM(),
-                        _ => MUTED(),
-                    };
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let (pre, _) = ui.allocate_exact_size(Vec2::new(92.0, 15.0), Sense::hover());
-                        let painter = ui.painter();
-                        painter.text(pre.left_top(), Align2::LEFT_TOP, &line.time, FontId::monospace(10.5), DIM());
-                        painter.text(Pos2::new(pre.left() + 56.0, pre.top()), Align2::LEFT_TOP, &line.level, FontId::monospace(10.5), lc);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&line.text).monospace().size(11.0).color(TEXT()),
-                            )
-                            .wrap(),
-                        );
-                    });
-                    shown += 1;
-                }
-                if shown == 0 {
-                    let message = if self.logs.is_empty() {
-                        "暂无日志；启动网络后将显示内核日志"
-                    } else {
-                        "当前筛选条件下没有日志"
-                    };
-                    ui.label(RichText::new(message).size(11.0).color(DIM()));
-                }
-            });
+        let mut view: &str = text.as_str();
+        let mut layouter = |ui: &egui::Ui, _buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+            let mut laid = job.clone();
+            laid.wrap.max_width = wrap_width;
+            ui.fonts(|f| f.layout_job(laid))
+        };
+        let hint = if self.logs.is_empty() {
+            "暂无日志；启动网络后将显示内核日志"
+        } else if shown == 0 {
+            "当前筛选条件下没有日志"
+        } else {
+            ""
+        };
+        ui.put(
+            list_rect,
+            egui::TextEdit::multiline(&mut view)
+                .id_salt(("logs-view", self.active.as_deref().unwrap_or("")))
+                .font(egui::TextStyle::Monospace)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::symmetric(2, 2))
+                .desired_width(f32::INFINITY)
+                .hint_text(hint)
+                .layouter(&mut layouter),
+        );
+
+        if copy_logs {
+            let ctx = ui.ctx().clone();
+            let count = text.lines().count();
+            if count == 0 {
+                self.toast(&ctx, "没有可复制的日志", false);
+            } else {
+                ctx.copy_text(text);
+                self.toast(&ctx, format!("已复制 {count} 行日志"), true);
+            }
+        }
     }
 }
 
