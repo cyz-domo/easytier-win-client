@@ -110,6 +110,26 @@ const LIGHT: Palette = Palette {
     modal_rgb: (0xFC, 0xFB, 0xF6),
 };
 
+pub const FONT_XS: f32 = 10.0;
+pub const FONT_SM: f32 = 11.0;
+pub const FONT_BASE: f32 = 12.0;
+pub const FONT_BODY: f32 = 13.0;
+pub const FONT_LG: f32 = 15.0;
+pub const FONT_XL: f32 = 19.0;
+pub const FONT_HERO: f32 = 24.0;
+
+pub const RADIUS_SM: u8 = 6;
+pub const RADIUS: u8 = 8;
+pub const RADIUS_LG: u8 = 12;
+
+pub const CONTROL_H: f32 = 28.0;
+pub const CONTROL_H_SM: f32 = 24.0;
+
+pub const GAP_XS: f32 = 4.0;
+pub const GAP_SM: f32 = 8.0;
+pub const GAP: f32 = 12.0;
+pub const GAP_LG: f32 = 16.0;
+
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 
 fn pal() -> &'static Palette {
@@ -233,6 +253,18 @@ pub fn line_soft() -> Color32 {
     pal().line_soft
 }
 
+pub fn HOVER_WEAK() -> Color32 {
+    pal().hover_weak
+}
+
+pub fn HOVER_STROKE() -> Color32 {
+    pal().hover_stroke
+}
+
+pub fn ACTIVE_WEAK() -> Color32 {
+    pal().active_weak
+}
+
 pub fn modal_fill() -> Color32 {
     let (r, g, b) = pal().modal_rgb;
     Color32::from_rgba_unmultiplied(r, g, b, 246)
@@ -298,16 +330,16 @@ fn build_style(light: bool) -> egui::Style {
     style.spacing.interact_size = Vec2::new(36.0, 26.0);
     style
         .text_styles
-        .insert(egui::TextStyle::Body, FontId::proportional(13.5));
+        .insert(egui::TextStyle::Body, FontId::proportional(FONT_BODY));
     style
         .text_styles
-        .insert(egui::TextStyle::Button, FontId::proportional(13.0));
+        .insert(egui::TextStyle::Button, FontId::proportional(FONT_BODY));
     style
         .text_styles
-        .insert(egui::TextStyle::Small, FontId::proportional(11.0));
+        .insert(egui::TextStyle::Small, FontId::proportional(FONT_SM));
     style
         .text_styles
-        .insert(egui::TextStyle::Heading, FontId::proportional(18.0));
+        .insert(egui::TextStyle::Heading, FontId::proportional(FONT_XL));
     style
         .text_styles
         .insert(egui::TextStyle::Monospace, FontId::monospace(12.0));
@@ -382,29 +414,29 @@ pub fn card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(CARD())
         .stroke(Stroke::new(1.0, BORDER()))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(16))
+        .corner_radius(CornerRadius::same(RADIUS_LG))
+        .inner_margin(egui::Margin::same(GAP_LG as i8))
 }
 
 pub fn card(p: &Painter, r: Rect) {
-    p.rect_filled(r, CornerRadius::same(10), CARD());
+    p.rect_filled(r, CornerRadius::same(RADIUS_LG), CARD());
     p.rect_stroke(
         r,
-        CornerRadius::same(10),
+        CornerRadius::same(RADIUS_LG),
         Stroke::new(1.0, BORDER()),
         StrokeKind::Inside,
     );
 }
 
 pub fn pill(p: &Painter, left: Pos2, h: f32, label: &str, fg: Color32, bg: Color32) -> f32 {
-    let w = text_w(label, 11.5) + 16.0;
+    let w = text_w(label, FONT_SM) + 16.0;
     let r = Rect::from_min_size(left, Vec2::new(w, h));
     p.rect_filled(r, CornerRadius::same((h / 2.0) as u8), bg);
     p.text(
         r.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(11.5),
+        FontId::proportional(FONT_SM),
         fg,
     );
     w

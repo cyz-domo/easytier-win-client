@@ -5,12 +5,14 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
+    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, Vec2,
 };
 use serde_json::json;
 
 mod config;
+mod icons;
+mod kit;
 mod public_nodes;
 mod service;
 mod settings;
@@ -262,8 +264,8 @@ fn glass_window_frame() -> egui::Frame {
     egui::Frame::window(&egui::Style::default())
         .fill(modal_fill())
         .stroke(Stroke::new(1.0, tint(28)))
-        .corner_radius(CornerRadius::same(16))
-        .inner_margin(egui::Margin::symmetric(20, 18))
+        .corner_radius(CornerRadius::same(RADIUS_LG))
+        .inner_margin(egui::Margin::same(GAP_LG as i8))
 }
 
 fn modal_scrim(ctx: &egui::Context, id: &str) {
@@ -281,31 +283,18 @@ fn modal_scrim(ctx: &egui::Context, id: &str) {
 fn modal_header(ui: &mut egui::Ui, title: &str, subtitle: &str, close: &mut bool) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new(title).size(16.0).strong().color(TEXT()));
+            ui.label(RichText::new(title).size(FONT_LG).strong().color(TEXT()));
             if !subtitle.is_empty() {
-                ui.label(RichText::new(subtitle).size(10.5).color(DIM()));
+                ui.label(RichText::new(subtitle).size(FONT_SM).color(DIM()));
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            let btn = egui::Button::new(RichText::new("×").size(16.0).color(MUTED()))
-                .frame(false)
-                .min_size(Vec2::new(24.0, 24.0));
-            if ui.add(btn).on_hover_text("关闭").clicked() {
+            if kit::icon_button(ui, icons::Icon::Close, "关闭", true).clicked() {
                 *close = true;
             }
         });
     });
-    ui.add_space(8.0);
-}
-
-fn chip(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
-    egui::Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(9.5).color(fg));
-        });
+    ui.add_space(GAP_SM);
 }
 
 fn glass_section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -316,7 +305,7 @@ fn glass_section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(10.5).color(DIM()));
+            ui.label(RichText::new(title).size(FONT_SM).color(DIM()));
             ui.add_space(5.0);
             add(ui);
         });
@@ -324,7 +313,7 @@ fn glass_section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)
 }
 
 fn field_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(11.0).color(MUTED()));
+    ui.label(RichText::new(text).size(FONT_SM).color(MUTED()));
 }
 
 fn text_input(ui: &mut egui::Ui, value: &mut String, hint: &str, password: bool) {
@@ -337,11 +326,11 @@ fn text_input(ui: &mut egui::Ui, value: &mut String, hint: &str, password: bool)
     egui::Frame::new()
         .fill(INPUT())
         .stroke(Stroke::new(1.0, BORDER()))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(8, 5))
+        .corner_radius(CornerRadius::same(RADIUS))
+        .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add_sized([ui.available_width(), 20.0], edit);
+            ui.add_sized([ui.available_width(), 22.0], edit);
         });
 }
 
@@ -354,31 +343,42 @@ fn method_card(ui: &mut egui::Ui, selected: bool, title: &str, desc: &str) -> bo
     let p = ui.painter();
     p.rect_filled(
         rect,
-        CornerRadius::same(10),
+        CornerRadius::same(RADIUS_LG),
         if selected {
             theme::selection_fill()
+        } else if resp.hovered() {
+            tint(9)
         } else {
             tint(5)
         },
     );
     p.rect_stroke(
         rect,
-        CornerRadius::same(10),
-        Stroke::new(1.0, if selected { ACCENT() } else { BORDER() }),
+        CornerRadius::same(RADIUS_LG),
+        Stroke::new(
+            1.0,
+            if selected {
+                ACCENT()
+            } else if resp.hovered() {
+                HOVER_STROKE()
+            } else {
+                BORDER()
+            },
+        ),
         StrokeKind::Inside,
     );
     p.text(
-        Pos2::new(rect.left() + 12.0, rect.top() + 9.0),
+        Pos2::new(rect.left() + GAP, rect.top() + 9.0),
         Align2::LEFT_TOP,
         title,
-        FontId::proportional(12.0),
+        FontId::proportional(FONT_BASE),
         if selected { TEXT() } else { MUTED() },
     );
     p.text(
-        Pos2::new(rect.left() + 12.0, rect.top() + 28.0),
+        Pos2::new(rect.left() + GAP, rect.top() + 28.0),
         Align2::LEFT_TOP,
         desc,
-        FontId::proportional(9.5),
+        FontId::proportional(FONT_SM),
         DIM(),
     );
     resp.clicked()
@@ -444,8 +444,8 @@ fn group_header(ui: &mut egui::Ui, label: &str, count: usize, accent: Color32) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(6.0, 6.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 3.0, accent);
-        ui.label(RichText::new(label).size(11.0).strong().color(MUTED()));
-        ui.label(RichText::new(count.to_string()).size(10.0).color(DIM()));
+        ui.label(RichText::new(label).size(FONT_SM).strong().color(MUTED()));
+        ui.label(RichText::new(count.to_string()).size(FONT_XS).color(DIM()));
     });
     ui.add_space(4.0);
 }
@@ -469,11 +469,9 @@ fn public_node_card(
                 Vec2::new(row_w, 22.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.label(
-                        RichText::new("●")
-                            .size(7.5)
-                            .color(if node.online { OK() } else { DIM() }),
-                    );
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot.center(), 3.5, if node.online { OK() } else { DIM() });
                     ui.allocate_ui_with_layout(
                         Vec2::new((ui.available_width() - 74.0).max(80.0), 22.0),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -481,7 +479,7 @@ fn public_node_card(
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(public_node_title(node))
-                                        .size(12.5)
+                                        .size(FONT_BODY)
                                         .color(if node.online { TEXT() } else { MUTED() }),
                                 )
                                 .truncate(),
@@ -490,18 +488,18 @@ fn public_node_card(
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if already {
-                            chip(ui, "√ 已添加", DIM(), tint(8));
-                        } else {
-                            let btn = egui::Button::new(
-                                RichText::new("＋ 添加").size(11.0).color(Color32::WHITE),
-                            )
-                            .fill(ACCENT())
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(7))
-                            .min_size(Vec2::new(62.0, 22.0));
-                            if ui.add(btn).clicked() {
-                                *add = Some(node.address.clone());
-                            }
+                            kit::chip(ui, "已添加", DIM(), tint(8));
+                        } else if kit::button(
+                            ui,
+                            kit::Btn::new("添加")
+                                .kind(kit::BtnKind::Primary)
+                                .icon(icons::Icon::Plus)
+                                .width(64.0)
+                                .height(22.0),
+                        )
+                        .clicked()
+                        {
+                            *add = Some(node.address.clone());
                         }
                     });
                 },
@@ -520,7 +518,7 @@ fn public_node_card(
                                 egui::Label::new(
                                     RichText::new(&node.address)
                                         .monospace()
-                                        .size(10.0)
+                                        .size(FONT_XS)
                                         .color(MUTED()),
                                 )
                                 .truncate(),
@@ -536,7 +534,7 @@ fn public_node_card(
                             } else {
                                 ERR()
                             };
-                            chip(
+                            kit::chip(
                                 ui,
                                 &format!("{p:.1}% / 24h"),
                                 color,
@@ -552,23 +550,23 @@ fn public_node_card(
                                 } else {
                                     ERR()
                                 };
-                                chip(ui, &format!("{ms} ms"), color, tint(7));
+                                kit::chip(ui, &format!("{ms} ms"), color, tint(7));
                             }
-                            _ => chip(ui, "延迟 —", DIM(), tint(7)),
+                            _ => kit::chip(ui, "延迟 —", DIM(), tint(7)),
                         }
                         if node.masked {
-                            chip(ui, "掩码地址", DIM(), tint(7));
+                            kit::chip(ui, "掩码地址", DIM(), tint(7));
                         }
                         if node.can_relay {
-                            chip(ui, "可中转", MUTED(), tint(7));
+                            kit::chip(ui, "可中转", MUTED(), tint(7));
                         } else {
-                            chip(ui, "禁中转", WARN(), tint(7));
+                            kit::chip(ui, "禁中转", WARN(), tint(7));
                         }
                         if !node.online {
-                            chip(ui, "离线", ERR(), tint(7));
+                            kit::chip(ui, "离线", ERR(), tint(7));
                         }
                         if node.official {
-                            chip(ui, "官方", ACCENT(), tint(10));
+                            kit::chip(ui, "官方", ACCENT(), tint(10));
                         }
                     });
                 },
@@ -578,7 +576,7 @@ fn public_node_card(
                 ui.add(
                     egui::Label::new(
                         RichText::new(&node.description)
-                            .size(9.5)
+                            .size(FONT_XS)
                             .color(DIM()),
                     )
                     .truncate(),
@@ -591,12 +589,12 @@ fn public_node_card(
         ui.label(
             RichText::new(&node.address)
                 .monospace()
-                .size(11.0)
+                .size(FONT_SM)
                 .color(MUTED()),
         );
-        ui.label(RichText::new(&node.name).size(10.0).color(DIM()));
+        ui.label(RichText::new(&node.name).size(FONT_XS).color(DIM()));
         if !node.description.is_empty() {
-            ui.label(RichText::new(&node.description).size(10.5).color(TEXT()));
+            ui.label(RichText::new(&node.description).size(FONT_SM).color(TEXT()));
         }
         ui.label(
             RichText::new(format!(
@@ -605,7 +603,7 @@ fn public_node_card(
                 if node.can_relay { "支持" } else { "不支持" },
                 if node.official { "官方" } else { "社区" }
             ))
-            .size(10.0)
+            .size(FONT_XS)
             .color(DIM()),
         );
     });
@@ -1460,17 +1458,17 @@ impl App {
                                 } else {
                                     "创建后请在「配置」页填写至少一个对等节点地址。"
                                 })
-                                .size(10.0)
+                                .size(FONT_XS)
                                 .color(DIM()),
                             );
                         });
                         glass_section(ui, "虚拟 IP", |ui| {
                             ui.horizontal(|ui| {
-                                if switch(ui, dlg.dhcp) {
+                                if kit::switch(ui, dlg.dhcp) {
                                     dlg.dhcp = !dlg.dhcp;
                                 }
                                 ui.label(
-                                    RichText::new("DHCP 自动分配").size(12.0).color(TEXT()),
+                                    RichText::new("DHCP 自动分配").size(FONT_BASE).color(TEXT()),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -1481,7 +1479,7 @@ impl App {
                                             } else {
                                                 "固定地址"
                                             })
-                                            .size(10.0)
+                                            .size(FONT_XS)
                                             .color(if dlg.dhcp { OK() } else { DIM() }),
                                         );
                                     },
@@ -1494,34 +1492,31 @@ impl App {
                                 } else {
                                     "关闭后需在创建后的配置页填写固定虚拟 IP。"
                                 })
-                                .size(10.0)
+                                .size(FONT_XS)
                                 .color(DIM()),
                             );
                         });
                         ui.horizontal(|ui| {
-                            let ghost = egui::Button::new(
-                                RichText::new("取消").size(12.0).color(MUTED()),
+                            if kit::button(
+                                ui,
+                                kit::Btn::new("取消").width(72.0).height(30.0),
                             )
-                            .fill(tint(6))
-                            .stroke(Stroke::new(1.0, BORDER()))
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(Vec2::new(72.0, 30.0));
-                            if ui.add(ghost).clicked() {
+                            .clicked()
+                            {
                                 cancel = true;
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let btn = egui::Button::new(
-                                        RichText::new("创建实例")
-                                            .size(12.5)
-                                            .color(Color32::WHITE),
+                                    if kit::button(
+                                        ui,
+                                        kit::Btn::new("创建实例")
+                                            .kind(kit::BtnKind::Primary)
+                                            .width(96.0)
+                                            .height(30.0),
                                     )
-                                    .fill(ACCENT())
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(CornerRadius::same(8))
-                                    .min_size(Vec2::new(96.0, 30.0));
-                                    if ui.add(btn).clicked() {
+                                    .clicked()
+                                    {
                                         create = true;
                                     }
                                 },
@@ -1552,39 +1547,36 @@ impl App {
                     modal_header(ui, "删除网络实例", "该操作不可撤销", &mut cancel);
                     ui.label(
                         RichText::new(format!("确定要删除「{name}」吗？"))
-                            .size(12.5)
+                            .size(FONT_BODY)
                             .color(TEXT()),
                     );
                     ui.label(
                         RichText::new("本地配置会被移除；若网络正在运行将先自动断开。")
-                            .size(10.5)
+                            .size(FONT_SM)
                             .color(DIM()),
                     );
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        let ghost = egui::Button::new(
-                            RichText::new("取消").size(12.0).color(MUTED()),
+                        if kit::button(
+                            ui,
+                            kit::Btn::new("取消").width(72.0).height(30.0),
                         )
-                        .fill(tint(6))
-                        .stroke(Stroke::new(1.0, BORDER()))
-                        .corner_radius(CornerRadius::same(8))
-                        .min_size(Vec2::new(72.0, 30.0));
-                        if ui.add(ghost).clicked() {
+                        .clicked()
+                        {
                             cancel = true;
                         }
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                let btn = egui::Button::new(
-                                    RichText::new("删除")
-                                        .size(12.5)
-                                        .color(Color32::WHITE),
+                                if kit::button(
+                                    ui,
+                                    kit::Btn::new("删除")
+                                        .kind(kit::BtnKind::DangerSolid)
+                                        .width(88.0)
+                                        .height(30.0),
                                 )
-                                .fill(ERR().gamma_multiply(0.75))
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(8))
-                                .min_size(Vec2::new(88.0, 30.0));
-                                if ui.add(btn).clicked() {
+                                .clicked()
+                                {
                                     confirmed = true;
                                 }
                             },
@@ -1647,13 +1639,12 @@ impl App {
                                     text_input(ui, &mut picker.query, "搜索名称 / 地址", false);
                                 },
                             );
-                            let btn =
-                                egui::Button::new(RichText::new("刷新列表").size(11.0).color(MUTED()))
-                                    .fill(tint(6))
-                                    .stroke(Stroke::new(1.0, BORDER()))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .min_size(Vec2::new(btn_w, 30.0));
-                            if ui.add(btn).clicked() {
+                            if kit::button(
+                                ui,
+                                kit::Btn::new("刷新列表").width(btn_w).height(30.0),
+                            )
+                            .clicked()
+                            {
                                 refresh = true;
                             }
                             if picker.rx.is_some() {
@@ -1664,7 +1655,7 @@ impl App {
                             ui.add_space(2.0);
                             ui.label(
                                 RichText::new("正在拉取社区状态页并测速…")
-                                    .size(10.0)
+                                    .size(FONT_XS)
                                     .color(DIM()),
                             );
                         }
@@ -1675,7 +1666,7 @@ impl App {
                             } else {
                                 format!("拉取失败：{err}（已显示内置备用节点）")
                             };
-                            ui.label(RichText::new(msg).size(10.0).color(WARN()));
+                            ui.label(RichText::new(msg).size(FONT_XS).color(WARN()));
                         }
                         ui.add_space(6.0);
                         let q = picker.query.trim().to_lowercase();
@@ -1696,9 +1687,9 @@ impl App {
                             .count();
                         let overseas = filtered.len() - domestic;
                         if picker.nodes.is_empty() && picker.rx.is_none() && picker.error.is_none() {
-                            ui.label(RichText::new("暂无节点列表").size(11.0).color(DIM()));
+                            ui.label(RichText::new("暂无节点列表").size(FONT_SM).color(DIM()));
                         } else if filtered.is_empty() && picker.rx.is_none() {
-                            ui.label(RichText::new("没有匹配的节点").size(11.0).color(DIM()));
+                            ui.label(RichText::new("没有匹配的节点").size(FONT_SM).color(DIM()));
                         }
                         ScrollArea::vertical()
                             .id_salt("public-node-list")
@@ -1732,7 +1723,7 @@ impl App {
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new("点击「添加」写入对等节点列表，保存配置后生效。")
-                                .size(9.5)
+                                .size(FONT_XS)
                                 .color(DIM()),
                         );
                     });
@@ -1948,16 +1939,17 @@ impl App {
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
-        txt(&p, Pos2::new(brand.left() + 24.0, brand.center().y), Align2::LEFT_CENTER, "EasyTier", 14.5, TEXT());
-        txt(&p, Pos2::new(brand.left() + 26.0 + text_w("EasyTier", 14.5), brand.center().y), Align2::LEFT_CENTER, "native", 10.0, DIM());
-        let vw = text_w(VERSION, 10.5) + 14.0;
+        txt(&p, Pos2::new(brand.left() + 24.0, brand.center().y), Align2::LEFT_CENTER, "EasyTier", FONT_LG, TEXT());
+        txt(&p, Pos2::new(brand.left() + 26.0 + text_w("EasyTier", FONT_LG), brand.center().y), Align2::LEFT_CENTER, "native", FONT_XS, DIM());
+        let vw = text_w(VERSION, FONT_XS) + 14.0;
         p.rect_filled(Rect::from_min_size(Pos2::new(brand.right() - vw, brand.center().y - 9.0), Vec2::new(vw, 18.0)), CornerRadius::same(9), CARD());
-        txt(&p, Pos2::new(brand.right() - vw / 2.0, brand.center().y), Align2::CENTER_CENTER, VERSION, 10.5, MUTED());
+        txt(&p, Pos2::new(brand.right() - vw / 2.0, brand.center().y), Align2::CENTER_CENTER, VERSION, FONT_XS, MUTED());
 
         ui.add_space(10.0);
-        ui.add_sized([w, 30.0], egui::TextEdit::singleline(&mut self.search).hint_text("搜索网络"));
+        ui.add_sized([w, CONTROL_H], egui::TextEdit::singleline(&mut self.search).hint_text("搜索网络"));
         ui.add_space(12.0);
 
+        let time = ui.input(|i| i.time);
         let (lab, _) = ui.allocate_exact_size(Vec2::new(w, 18.0), Sense::hover());
         let query = self.search.trim().to_lowercase();
         let instances = self.instances.clone();
@@ -1970,34 +1962,28 @@ impl App {
         } else {
             format!("{}/{} 个", visible.len(), instances.len())
         };
-        txt(&p, Pos2::new(lab.left() + 2.0, lab.center().y), Align2::LEFT_CENTER, "网络", 11.0, DIM());
-        txt(&p, Pos2::new(lab.right() - 2.0, lab.center().y), Align2::RIGHT_CENTER, count_label, 10.5, DIM());
+        txt(&p, Pos2::new(lab.left() + 2.0, lab.center().y), Align2::LEFT_CENTER, "网络", FONT_SM, DIM());
+        txt(&p, Pos2::new(lab.right() - 2.0, lab.center().y), Align2::RIGHT_CENTER, count_label, FONT_XS, DIM());
 
         let active = self.active.clone();
         let mut clicked: Option<String> = None;
         for inst in visible {
             let selected = active.as_deref() == Some(inst.id.as_str());
-            let (item, resp) = ui.allocate_exact_size(Vec2::new(w, 58.0), Sense::click());
+            let (item, resp) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::click());
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if selected || resp.hovered() {
-                p.rect_filled(item, CornerRadius::same(9), CARD());
-                p.rect_stroke(item, CornerRadius::same(9), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+                p.rect_filled(item, CornerRadius::same(RADIUS), CARD());
+                p.rect_stroke(item, CornerRadius::same(RADIUS), Stroke::new(1.0, if selected { HOVER_STROKE() } else { BORDER() }), StrokeKind::Inside);
             }
             if selected {
-                p.rect_filled(Rect::from_min_size(Pos2::new(item.left(), item.top() + 12.0), Vec2::new(3.0, item.height() - 24.0)), CornerRadius::same(2), ACCENT());
+                p.rect_filled(Rect::from_min_size(Pos2::new(item.left(), item.top() + 10.0), Vec2::new(3.0, item.height() - 20.0)), CornerRadius::same(2), ACCENT());
             }
-            txt(&p, Pos2::new(item.left() + 16.0, item.top() + 12.0), Align2::LEFT_TOP, truncate(&inst.name, 11), 13.5, if selected { TEXT() } else { MUTED() });
+            txt(&p, Pos2::new(item.left() + 16.0, item.top() + 9.0), Align2::LEFT_TOP, truncate(&inst.name, 11), FONT_BODY, if selected { TEXT() } else { MUTED() });
             let sub = truncate(&inst.status_label(), 13);
-            txt(&p, Pos2::new(item.left() + 16.0, item.bottom() - 10.0), Align2::LEFT_BOTTOM, sub, 11.0, MUTED());
-            let dot = match inst.observed.as_str() {
-                "running" => OK(),
-                "starting" | "stopping" => WARN(),
-                "failed" => ERR(),
-                _ => DIM(),
-            };
-            p.circle_filled(Pos2::new(item.right() - 16.0, item.center().y), 4.0, dot);
+            txt(&p, Pos2::new(item.left() + 16.0, item.bottom() - 9.0), Align2::LEFT_BOTTOM, sub, FONT_SM, MUTED());
+            kit::status_dot(&p, Pos2::new(item.right() - 16.0, item.center().y), 4.0, &inst.observed, time);
             if resp.clicked() {
                 clicked = Some(inst.id.clone());
             }
@@ -2016,18 +2002,18 @@ impl App {
             } else {
                 "正在连接后台服务…".to_owned()
             };
-            txt(&p, Pos2::new(empty.left() + 4.0, empty.top()), Align2::LEFT_TOP, message, 11.0, DIM());
+            txt(&p, Pos2::new(empty.left() + 4.0, empty.top()), Align2::LEFT_TOP, message, FONT_SM, DIM());
         }
 
         let rest = (ui.available_height() - 100.0).max(0.0);
         ui.allocate_space(Vec2::new(w, rest));
 
-        let (row, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(Vec2::new(w, CONTROL_H), Sense::hover());
         let bw = (w - 16.0) / 3.0;
         let has_active = self.active_instance().is_some();
         let actions = [("新建网络", true), ("克隆当前网络", has_active), ("刷新实例列表", true)];
         for (i, (tip, enabled)) in actions.iter().enumerate() {
-            let r = Rect::from_min_size(Pos2::new(row.left() + i as f32 * (bw + 8.0), row.top()), Vec2::new(bw, 30.0));
+            let r = Rect::from_min_size(Pos2::new(row.left() + i as f32 * (bw + 8.0), row.top()), Vec2::new(bw, CONTROL_H));
             let resp = ui.interact(r, egui::Id::new(("sidebar-action", i)), if *enabled { Sense::click() } else { Sense::hover() });
             let resp = if *enabled {
                 resp.on_hover_text(*tip)
@@ -2036,47 +2022,19 @@ impl App {
             };
             let hovered = resp.hovered() && *enabled;
             let fill = if hovered { CARD_HI() } else { CARD() };
-            p.rect_filled(r, CornerRadius::same(8), fill);
-            p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+            p.rect_filled(r, CornerRadius::same(RADIUS), fill);
+            p.rect_stroke(r, CornerRadius::same(RADIUS), Stroke::new(1.0, if hovered { HOVER_STROKE() } else { BORDER() }), StrokeKind::Inside);
             let col = if *enabled {
                 if hovered { TEXT() } else { MUTED() }
             } else {
                 DIM()
             };
-            let c = r.center();
-            match i {
-                0 => {
-                    p.line_segment([Pos2::new(c.x - 6.0, c.y), Pos2::new(c.x + 6.0, c.y)], Stroke::new(1.6, col));
-                    p.line_segment([Pos2::new(c.x, c.y - 6.0), Pos2::new(c.x, c.y + 6.0)], Stroke::new(1.6, col));
-                }
-                1 => {
-                    let back = Rect::from_center_size(Pos2::new(c.x + 2.5, c.y + 2.0), Vec2::splat(11.0));
-                    p.rect_stroke(back, CornerRadius::same(2), Stroke::new(1.4, col), StrokeKind::Inside);
-                    let front = Rect::from_center_size(Pos2::new(c.x - 2.5, c.y - 2.0), Vec2::splat(11.0));
-                    p.rect_filled(front, CornerRadius::same(2), fill);
-                    p.rect_stroke(front, CornerRadius::same(2), Stroke::new(1.4, col), StrokeKind::Inside);
-                }
-                _ => {
-                    let rad = 6.5;
-                    let start = -std::f32::consts::FRAC_PI_2 + 0.35;
-                    let sweep = std::f32::consts::TAU * 0.78;
-                    let mut pts = Vec::new();
-                    for k in 0..=26 {
-                        let a = start + sweep * k as f32 / 26.0;
-                        pts.push(Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin()));
-                    }
-                    let end = *pts.last().unwrap();
-                    p.add(Shape::line(pts, Stroke::new(1.5, col)));
-                    let a = start + sweep;
-                    let dir = Vec2::new(-a.sin(), a.cos());
-                    let perp = Vec2::new(-dir.y, dir.x) * 2.6;
-                    p.add(Shape::convex_polygon(
-                        vec![end + dir * 4.5, end + perp, end - perp],
-                        col,
-                        Stroke::NONE,
-                    ));
-                }
-            }
+            let icon = match i {
+                0 => icons::Icon::Plus,
+                1 => icons::Icon::Clone,
+                _ => icons::Icon::Refresh,
+            };
+            icons::draw(&p, icon, Rect::from_center_size(r.center(), Vec2::splat(16.0)), col);
             if hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -2102,9 +2060,9 @@ impl App {
         } else {
             ("正在连接后台服务…".to_owned(), DIM())
         };
-        txt(&p, Pos2::new(foot.left() + 2.0, foot.top()), Align2::LEFT_TOP, foot_text, 10.5, foot_color);
+        txt(&p, Pos2::new(foot.left() + 2.0, foot.top()), Align2::LEFT_TOP, foot_text, FONT_SM, foot_color);
         if !self.font_loaded {
-            txt(&p, Pos2::new(foot.left() + 2.0, foot.top() + 16.0), Align2::LEFT_TOP, "CJK 字体缺失，中文将显示为方块", 10.5, ERR());
+            txt(&p, Pos2::new(foot.left() + 2.0, foot.top() + 16.0), Align2::LEFT_TOP, "CJK 字体缺失，中文将显示为方块", FONT_SM, ERR());
         }
     }
 
@@ -2115,44 +2073,33 @@ impl App {
         let ctx = ui.ctx().clone();
 
         let name = self.active_name();
-        let (status, dot) = self.status_text();
-        txt(&p, Pos2::new(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, &name, 15.0, TEXT());
-        p.circle_filled(Pos2::new(rect.left() + 12.0 + text_w(&name, 15.0), rect.center().y), 3.5, dot);
-        txt(&p, Pos2::new(rect.left() + 22.0 + text_w(&name, 15.0), rect.center().y), Align2::LEFT_CENTER, status, 11.5, MUTED());
-
-        let seg_w = 54.0;
-        let gap = 2.0;
-        let total = TABS.len() as f32 * seg_w + (TABS.len() as f32 - 1.0) * gap + 8.0;
-        let tabs = Rect::from_min_size(Pos2::new(rect.right() - total - 2.0, rect.center().y - 15.0), Vec2::new(total, 30.0));
-        p.rect_filled(tabs, CornerRadius::same(9), CARD());
-        p.rect_stroke(tabs, CornerRadius::same(9), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-
-        for (i, (tab, label)) in TABS.iter().enumerate() {
-            let seg = Rect::from_min_size(Pos2::new(tabs.left() + 4.0 + i as f32 * (seg_w + gap), tabs.top() + 3.0), Vec2::new(seg_w, 24.0));
-            let resp = ui.interact(seg, egui::Id::new(("tab", i)), Sense::click());
-            let active = self.tab == *tab;
-            if active {
-                ui.painter().rect_filled(seg, CornerRadius::same(7), CARD_HI());
-            }
-            ui.painter().text(seg.center(), Align2::CENTER_CENTER, *label, FontId::proportional(12.5), if active { TEXT() } else { MUTED() });
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                self.tab = *tab;
-            }
-        }
-
-        let button = Rect::from_min_size(Pos2::new(tabs.left() - 108.0, rect.center().y - 14.0), Vec2::new(98.0, 28.0));
+        let (status, _) = self.status_text();
         let observed = self
             .active_instance()
             .map(|i| i.observed.clone())
             .unwrap_or_default();
+        let time = ui.input(|i| i.time);
+        let name_w = text_w(&name, FONT_LG);
+        txt(&p, Pos2::new(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, &name, FONT_LG, TEXT());
+        kit::status_dot(&p, Pos2::new(rect.left() + 12.0 + name_w, rect.center().y), 3.5, &observed, time);
+        txt(&p, Pos2::new(rect.left() + 22.0 + name_w, rect.center().y), Align2::LEFT_CENTER, status, FONT_SM, MUTED());
+
+        let labels: Vec<&str> = TABS.iter().map(|(_, label)| *label).collect();
+        let total = kit::tab_bar_width(&labels);
+        let tabs = Rect::from_min_size(Pos2::new(rect.right() - total - 2.0, rect.center().y - 15.0), Vec2::new(total, 30.0));
+        let selected = TABS.iter().position(|(tab, _)| *tab == self.tab).unwrap_or(0);
+        if let Some(i) = kit::tab_bar_at(ui, tabs, "main-tabs", &labels, selected) {
+            self.tab = TABS[i].0;
+        }
+
+        let button = Rect::from_min_size(
+            Pos2::new(tabs.left() - 108.0, rect.center().y - CONTROL_H / 2.0),
+            Vec2::new(98.0, CONTROL_H),
+        );
         let transitioning = matches!(observed.as_str(), "starting" | "stopping");
         let has_instance = self.active_instance().is_some();
         let enabled = has_instance && self.busy.is_none() && !transitioning;
         let running = self.active_running();
-        let resp = ui.interact(button, egui::Id::new("run-toggle"), if enabled { Sense::click() } else { Sense::hover() });
         let label = if let Some(busy) = self.busy {
             busy
         } else if observed == "starting" {
@@ -2164,75 +2111,28 @@ impl App {
         } else {
             "启动网络"
         };
-        let (fill, fg, stroke) = if !enabled {
-            if observed == "stopping" {
-                (ERR().gamma_multiply(0.16), ERR(), ERR().gamma_multiply(0.55))
-            } else {
-                (CARD(), DIM(), BORDER())
-            }
-        } else if running {
-            let red = if resp.hovered() { ERR().gamma_multiply(0.82) } else { ERR() };
-            (red, Color32::WHITE, red)
+        let kind = if running {
+            kit::BtnKind::DangerSolid
         } else {
-            let blue = if resp.hovered() { ACCENT().gamma_multiply(0.85) } else { ACCENT() };
-            (blue, Color32::WHITE, blue)
+            kit::BtnKind::Primary
         };
-        p.rect_filled(button, CornerRadius::same(8), fill);
-        p.rect_stroke(button, CornerRadius::same(8), Stroke::new(1.0, stroke), StrokeKind::Inside);
-        txt(&p, button.center(), Align2::CENTER_CENTER, label, 11.5, fg);
-        if resp.hovered() && enabled {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        let resp = kit::button_at(
+            ui,
+            button,
+            kit::Btn::new(label).kind(kind).enabled(enabled).width(98.0),
+        );
         if resp.clicked() && enabled {
             self.toggle_running(&ctx);
         }
 
         if running {
             let restart = Rect::from_min_size(
-                Pos2::new(button.left() - 34.0, button.top()),
-                Vec2::new(28.0, 28.0),
+                Pos2::new(button.left() - 32.0, button.top()),
+                Vec2::splat(CONTROL_H),
             );
-            let rresp = ui.interact(
-                restart,
-                egui::Id::new("run-restart"),
-                if enabled { Sense::click() } else { Sense::hover() },
-            );
-            let hovered = rresp.hovered() && enabled;
-            p.rect_filled(
-                restart,
-                CornerRadius::same(8),
-                if hovered { CARD_HI() } else { CARD() },
-            );
-            p.rect_stroke(
-                restart,
-                CornerRadius::same(8),
-                Stroke::new(1.0, BORDER()),
-                StrokeKind::Inside,
-            );
-            let col = if hovered { ACCENT() } else { MUTED() };
-            let c = restart.center();
-            let rad = 5.5;
-            let start = -std::f32::consts::FRAC_PI_2 + 0.45;
-            let sweep = std::f32::consts::TAU * 0.74;
-            let mut pts = Vec::new();
-            for k in 0..=20 {
-                let a = start + sweep * k as f32 / 20.0;
-                pts.push(Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin()));
-            }
-            let end = *pts.last().unwrap();
-            p.add(Shape::line(pts, Stroke::new(1.4, col)));
-            let a = start + sweep;
-            let dir = Vec2::new(-a.sin(), a.cos());
-            let perp = Vec2::new(-dir.y, dir.x) * 2.0;
-            p.add(Shape::convex_polygon(
-                vec![end + dir * 3.6, end + perp, end - perp],
-                col,
-                Stroke::NONE,
-            ));
-            if hovered {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if rresp.on_hover_text("重启网络").clicked() && enabled {
+            if kit::icon_button_at(ui, restart, icons::Icon::Restart, "重启网络", enabled).clicked()
+                && enabled
+            {
                 self.restart_network(&ctx);
             }
         }
@@ -2244,18 +2144,21 @@ impl App {
         let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 180.0), Sense::hover());
         card(p, r);
-        txt(p, Pos2::new(r.left() + 24.0, r.top() + 28.0), Align2::LEFT_TOP, title, 16.0, TEXT());
-        txt(p, Pos2::new(r.left() + 24.0, r.top() + 60.0), Align2::LEFT_TOP, message, 12.0, MUTED());
+        txt(p, Pos2::new(r.left() + 24.0, r.top() + 28.0), Align2::LEFT_TOP, title, FONT_LG, TEXT());
+        txt(p, Pos2::new(r.left() + 24.0, r.top() + 60.0), Align2::LEFT_TOP, message, FONT_BASE, MUTED());
         if let Some(label) = action {
             let button = Rect::from_min_size(Pos2::new(r.left() + 24.0, r.top() + 100.0), Vec2::new(110.0, 32.0));
             let ctx = ui.ctx().clone();
-            let resp = ui.interact(button, egui::Id::new(("empty-action", label)), Sense::click());
-            p.rect_filled(button, CornerRadius::same(8), if resp.hovered() { ACCENT().gamma_multiply(0.9) } else { ACCENT() });
-            txt(p, button.center(), Align2::CENTER_CENTER, label, 12.0, Color32::WHITE);
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
+            if kit::button_at(
+                ui,
+                button,
+                kit::Btn::new(label)
+                    .kind(kit::BtnKind::Primary)
+                    .width(110.0)
+                    .height(32.0),
+            )
+            .clicked()
+            {
                 if !self.service_running {
                     let _ = self.actions.send(service::Action::StartService);
                     self.toast(&ctx, "正在启动后台服务…", true);
@@ -2351,10 +2254,15 @@ impl App {
 
         let name = self.active_name();
         let running = self.active_running();
-        let (status, dot) = self.status_text();
-        let (head, _) = ui.allocate_exact_size(Vec2::new(w, 74.0), Sense::hover());
-        txt(&p, Pos2::new(head.left(), head.top() + 2.0), Align2::LEFT_TOP, &name, 26.0, TEXT());
-        p.circle_filled(Pos2::new(head.left() + 6.0, head.top() + 48.0), 4.0, dot);
+        let (status, _) = self.status_text();
+        let observed = self
+            .active_instance()
+            .map(|i| i.observed.clone())
+            .unwrap_or_default();
+        let time = ui.input(|i| i.time);
+        let (head, _) = ui.allocate_exact_size(Vec2::new(w, 68.0), Sense::hover());
+        txt(&p, Pos2::new(head.left(), head.top() + 2.0), Align2::LEFT_TOP, &name, FONT_HERO, TEXT());
+        kit::status_dot(&p, Pos2::new(head.left() + 6.0, head.top() + 46.0), 4.0, &observed, time);
         let node_version = self.node.as_ref().map(|n| n.version.clone()).unwrap_or_default();
         let line = if running {
             let extra = if node_version.is_empty() {
@@ -2366,7 +2274,7 @@ impl App {
         } else {
             status.to_owned()
         };
-        txt(&p, Pos2::new(head.left() + 15.0, head.top() + 48.0), Align2::LEFT_CENTER, line, 12.0, MUTED());
+        txt(&p, Pos2::new(head.left() + 15.0, head.top() + 46.0), Align2::LEFT_CENTER, line, FONT_BASE, MUTED());
 
         let ip_clean = self.display_ip();
         let dhcp_label = if self.config.dhcp {
@@ -2387,16 +2295,16 @@ impl App {
         let mut x = head.right() - 2.0;
         let mut ip_chip_rect: Option<Rect> = None;
         for (j, (label, fg)) in chips.iter().rev().enumerate() {
-            let cw = text_w(label, 11.5) + 16.0;
+            let cw = text_w(label, FONT_SM) + 16.0;
             x -= cw;
             let bg = if *fg == TEXT() { CARD() } else { fg.gamma_multiply(0.14) };
             if *fg == MUTED() {
-                pill(&p, Pos2::new(x, head.top() + 37.0), 22.0, label, MUTED(), CARD());
+                pill(&p, Pos2::new(x, head.top() + 34.0), 22.0, label, MUTED(), CARD());
             } else {
-                pill(&p, Pos2::new(x, head.top() + 37.0), 22.0, label, *fg, bg);
+                pill(&p, Pos2::new(x, head.top() + 34.0), 22.0, label, *fg, bg);
             }
             if j == 1 {
-                ip_chip_rect = Some(Rect::from_min_size(Pos2::new(x, head.top() + 37.0), Vec2::new(cw, 22.0)));
+                ip_chip_rect = Some(Rect::from_min_size(Pos2::new(x, head.top() + 34.0), Vec2::new(cw, 22.0)));
             }
             x -= 8.0;
         }
@@ -2418,11 +2326,10 @@ impl App {
         }
 
         ui.add_space(6.0);
-        let gap = 12.0;
-        let cw = (w - gap * 3.0) / 4.0;
+        let gap = GAP;
+        let cw = (w - gap * 2.0) / 3.0;
         let (mrow, _) = ui.allocate_exact_size(Vec2::new(w, 88.0), Sense::hover());
-        let total = service::format_bytes(self.session_rx + self.session_tx);
-        let cards: [(&str, String, String); 4] = [
+        let cards: [(&str, String, String); 3] = [
             (
                 "本机虚拟地址",
                 if ip_clean.is_empty() { "—".to_owned() } else { ip_clean.clone() },
@@ -2438,14 +2345,13 @@ impl App {
                 if running { self.routes.len().to_string() } else { "—".to_owned() },
                 "已知网段".to_owned(),
             ),
-            ("本次累计", total, "会话累计".to_owned()),
         ];
         for (i, (title, value, sub)) in cards.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(mrow.left() + i as f32 * (cw + gap), mrow.top()), Vec2::new(cw, 88.0));
             card(&p, r);
-            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 14.0), Align2::LEFT_TOP, *title, 11.0, MUTED());
-            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 40.0), Align2::LEFT_TOP, value, 19.0, TEXT());
-            txt(&p, Pos2::new(r.left() + 14.0, r.bottom() - 14.0), Align2::LEFT_BOTTOM, sub, 10.5, DIM());
+            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 14.0), Align2::LEFT_TOP, *title, FONT_SM, MUTED());
+            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 40.0), Align2::LEFT_TOP, value, FONT_XL, TEXT());
+            txt(&p, Pos2::new(r.left() + 14.0, r.bottom() - 14.0), Align2::LEFT_BOTTOM, sub, FONT_SM, DIM());
             if i == 0 {
                 let resp = ui.interact(r, egui::Id::new("copy-ip"), Sense::click());
                 let resp = resp.on_hover_text(if ip_clean.is_empty() {
@@ -2455,6 +2361,7 @@ impl App {
                 });
                 if resp.hovered() && !ip_clean.is_empty() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    p.rect_stroke(r, CornerRadius::same(RADIUS_LG), Stroke::new(1.0, ACCENT().gamma_multiply(0.7)), StrokeKind::Inside);
                 }
                 if resp.clicked() {
                     self.copy_ip(&ctx);
@@ -2464,12 +2371,12 @@ impl App {
 
         ui.add_space(20.0);
         let (shead, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
-        txt(&p, Pos2::new(shead.left(), shead.center().y), Align2::LEFT_CENTER, "组网成员", 14.0, TEXT());
+        txt(&p, Pos2::new(shead.left(), shead.center().y), Align2::LEFT_CENTER, "组网成员", FONT_LG, TEXT());
         let n_label = format!("{}", self.visible_peers().len());
-        let nx = shead.left() + text_w("组网成员", 14.0) + 8.0;
-        let nw = text_w(&n_label, 10.5) + 12.0;
+        let nx = shead.left() + text_w("组网成员", FONT_LG) + 8.0;
+        let nw = text_w(&n_label, FONT_SM) + 12.0;
         p.rect_filled(Rect::from_min_size(Pos2::new(nx, shead.center().y - 9.0), Vec2::new(nw, 18.0)), CornerRadius::same(9), CARD_HI());
-        txt(&p, Pos2::new(nx + nw / 2.0, shead.center().y), Align2::CENTER_CENTER, &n_label, 10.5, MUTED());
+        txt(&p, Pos2::new(nx + nw / 2.0, shead.center().y), Align2::CENTER_CENTER, &n_label, FONT_SM, MUTED());
 
         let box_w = 200.0;
         let box_r = Rect::from_min_size(Pos2::new(shead.right() - box_w, shead.center().y - 14.0), Vec2::new(box_w, 28.0));
@@ -2489,19 +2396,19 @@ impl App {
         ];
         for (label, fx) in cols.iter() {
             let dx = if *fx == 0.0 { 14.0 } else { 0.0 };
-            txt(&p, Pos2::new(th.left() + th.width() * fx + dx, th.center().y), Align2::LEFT_CENTER, *label, 10.5, DIM());
+            txt(&p, Pos2::new(th.left() + th.width() * fx + dx, th.center().y), Align2::LEFT_CENTER, *label, FONT_SM, DIM());
         }
         p.hline(th.x_range(), th.bottom() - 0.5, Stroke::new(1.0, BORDER()));
 
         if !running {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，点击右上角「启动网络」后显示成员", 11.5, DIM());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，点击右上角「启动网络」后显示成员", FONT_BASE, DIM());
             return;
         }
 
         if let Some(err) = &self.status_error {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, format!("内核数据暂不可用：{err}"), 11.5, WARN());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, format!("内核数据暂不可用：{err}"), FONT_BASE, WARN());
         }
 
         let idxs = self.visible_peers();
@@ -2535,15 +2442,15 @@ impl App {
             let av = Pos2::new(row.left() + 26.0, row.center().y);
             p.circle_filled(av, 13.0, CARD_HI());
             let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_owned());
-            txt(&p, av, Align2::CENTER_CENTER, &initial, 12.0, accent);
-            txt(&p, Pos2::new(row.left() + 46.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, 22), 12.5, TEXT());
+            txt(&p, av, Align2::CENTER_CENTER, &initial, FONT_BASE, accent);
+            txt(&p, Pos2::new(row.left() + 46.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, 22), FONT_BODY, TEXT());
             let id_text = if peer.id.is_empty() {
                 peer.version.clone()
             } else {
                 format!("et-{}", truncate(&peer.id, 8))
             };
-            mono(&p, Pos2::new(row.left() + 46.0, row.bottom() - 10.0), Align2::LEFT_BOTTOM, id_text, 10.0, DIM());
-            mono(&p, Pos2::new(row.left() + row.width() * 0.28, row.center().y), Align2::LEFT_CENTER, &peer.ip, 11.5, MUTED());
+            mono(&p, Pos2::new(row.left() + 46.0, row.bottom() - 10.0), Align2::LEFT_BOTTOM, id_text, FONT_XS, DIM());
+            mono(&p, Pos2::new(row.left() + row.width() * 0.28, row.center().y), Align2::LEFT_CENTER, &peer.ip, FONT_BASE, MUTED());
             pill(&p, Pos2::new(row.left() + row.width() * 0.44, row.center().y - 10.0), 20.0, route_label, route_color, route_color.gamma_multiply(0.16));
             let latency = if peer.cost == "local" || peer.cost == "0" {
                 "0 ms".to_owned()
@@ -2552,10 +2459,10 @@ impl App {
             } else {
                 "—".to_owned()
             };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, latency, 11.5, lat_color(peer.latency as u32));
-            txt(&p, Pos2::new(row.left() + row.width() * 0.66, row.center().y), Align2::LEFT_CENTER, format!("↑ {}", service::format_bytes(peer.tx)), 11.0, MUTED());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.76, row.center().y), Align2::LEFT_CENTER, format!("↓ {}", service::format_bytes(peer.rx)), 11.0, MUTED());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.88, row.center().y), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), 11.0, if peer.loss > 1.0 { WARN() } else { MUTED() });
+            txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, latency, FONT_BASE, lat_color(peer.latency as u32));
+            txt(&p, Pos2::new(row.left() + row.width() * 0.66, row.center().y), Align2::LEFT_CENTER, format!("↑ {}", service::format_bytes(peer.tx)), FONT_SM, MUTED());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.76, row.center().y), Align2::LEFT_CENTER, format!("↓ {}", service::format_bytes(peer.rx)), FONT_SM, MUTED());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.88, row.center().y), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), FONT_SM, if peer.loss > 1.0 { WARN() } else { MUTED() });
 
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
             if resp.clicked() {
@@ -2572,7 +2479,7 @@ impl App {
             } else {
                 "当前筛选条件下没有成员"
             };
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, 11.5, DIM());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, FONT_BASE, DIM());
         }
     }
 
@@ -2602,11 +2509,11 @@ impl App {
         } else {
             format!("显示公共节点 ({n})")
         };
-        let tw = text_w(&label, 10.5) + 14.0;
+        let tw = text_w(&label, FONT_SM) + 14.0;
         let r = Rect::from_min_size(Pos2::new(right_x - tw, center_y - 12.0), Vec2::new(tw, 24.0));
         let resp = ui.put(
             r,
-            egui::Button::new(RichText::new(label).size(10.5).color(MUTED())).frame(false),
+            egui::Button::new(RichText::new(label).size(FONT_SM).color(MUTED())).frame(false),
         );
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2624,10 +2531,10 @@ impl App {
         let (head, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
         txt(&p, Pos2::new(head.left() + 2.0, head.center().y), Align2::LEFT_CENTER, "组网成员", 15.0, TEXT());
         let count_label = self.peers.len().to_string();
-        let nx = head.left() + 2.0 + text_w("组网成员", 15.0) + 8.0;
-        let nw = text_w(&count_label, 10.5) + 12.0;
+        let nx = head.left() + 2.0 + text_w("组网成员", FONT_LG) + 8.0;
+        let nw = text_w(&count_label, FONT_SM) + 12.0;
         p.rect_filled(Rect::from_min_size(Pos2::new(nx, head.center().y - 9.0), Vec2::new(nw, 18.0)), CornerRadius::same(9), CARD_HI());
-        txt(&p, Pos2::new(nx + nw / 2.0, head.center().y), Align2::CENTER_CENTER, &count_label, 10.5, MUTED());
+        txt(&p, Pos2::new(nx + nw / 2.0, head.center().y), Align2::CENTER_CENTER, &count_label, FONT_SM, MUTED());
 
         let box_w = 220.0;
         let box_r = Rect::from_min_size(Pos2::new(head.right() - box_w, head.center().y - 14.0), Vec2::new(box_w, 28.0));
@@ -2637,12 +2544,12 @@ impl App {
         ui.add_space(10.0);
         if !running {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，启动后显示成员与链路详情", 11.5, DIM());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，启动后显示成员与链路详情", FONT_BASE, DIM());
             return;
         }
         if let Some(err) = &self.status_error {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, format!("内核数据暂不可用：{err}"), 11.5, WARN());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, format!("内核数据暂不可用：{err}"), FONT_BASE, WARN());
         }
 
         let (th, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
@@ -2659,7 +2566,7 @@ impl App {
         ];
         for (label, fx) in cols.iter() {
             let dx = if *fx == 0.0 { 14.0 } else { 0.0 };
-            txt(&p, Pos2::new(th.left() + th.width() * fx + dx, th.center().y), Align2::LEFT_CENTER, *label, 10.5, DIM());
+            txt(&p, Pos2::new(th.left() + th.width() * fx + dx, th.center().y), Align2::LEFT_CENTER, *label, FONT_SM, DIM());
         }
         p.hline(th.x_range(), th.bottom() - 0.5, Stroke::new(1.0, BORDER()));
 
@@ -2683,11 +2590,11 @@ impl App {
             let av = Pos2::new(row.left() + 26.0, row.center().y);
             p.circle_filled(av, 13.0, CARD_HI());
             let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_owned());
-            txt(&p, av, Align2::CENTER_CENTER, &initial, 12.0, accent);
-            txt(&p, Pos2::new(row.left() + 46.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, 16), 12.5, TEXT());
+            txt(&p, av, Align2::CENTER_CENTER, &initial, FONT_BASE, accent);
+            txt(&p, Pos2::new(row.left() + 46.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, 16), FONT_BODY, TEXT());
             let id_text = if peer.id.is_empty() { peer.version.clone() } else { format!("et-{}", truncate(&peer.id, 8)) };
-            mono(&p, Pos2::new(row.left() + 46.0, row.bottom() - 10.0), Align2::LEFT_BOTTOM, id_text, 10.0, DIM());
-            mono(&p, Pos2::new(row.left() + row.width() * 0.19, row.center().y), Align2::LEFT_CENTER, &peer.ip, 11.5, MUTED());
+            mono(&p, Pos2::new(row.left() + 46.0, row.bottom() - 10.0), Align2::LEFT_BOTTOM, id_text, FONT_XS, DIM());
+            mono(&p, Pos2::new(row.left() + row.width() * 0.19, row.center().y), Align2::LEFT_CENTER, &peer.ip, FONT_BASE, MUTED());
             pill(&p, Pos2::new(row.left() + row.width() * 0.32, row.center().y - 10.0), 20.0, route_label, route_color, route_color.gamma_multiply(0.16));
             let latency = if peer.cost == "local" || peer.cost == "0" {
                 "0 ms".to_owned()
@@ -2696,13 +2603,13 @@ impl App {
             } else {
                 "—".to_owned()
             };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.40, row.center().y), Align2::LEFT_CENTER, latency, 11.5, lat_color(peer.latency as u32));
-            txt(&p, Pos2::new(row.left() + row.width() * 0.48, row.center().y), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), 11.0, if peer.loss > 1.0 { WARN() } else { MUTED() });
-            txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, format!("↑ {}", service::format_bytes(peer.tx)), 11.0, MUTED());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.65, row.center().y), Align2::LEFT_CENTER, format!("↓ {}", service::format_bytes(peer.rx)), 11.0, MUTED());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.40, row.center().y), Align2::LEFT_CENTER, latency, FONT_BASE, lat_color(peer.latency as u32));
+            txt(&p, Pos2::new(row.left() + row.width() * 0.48, row.center().y), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), FONT_SM, if peer.loss > 1.0 { WARN() } else { MUTED() });
+            txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, format!("↑ {}", service::format_bytes(peer.tx)), FONT_SM, MUTED());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.65, row.center().y), Align2::LEFT_CENTER, format!("↓ {}", service::format_bytes(peer.rx)), FONT_SM, MUTED());
             let tunnel = if peer.tunnel.is_empty() { "—".to_owned() } else { peer.tunnel.clone() };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.74, row.center().y), Align2::LEFT_CENTER, truncate(&tunnel, 9), 10.5, MUTED());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.85, row.center().y), Align2::LEFT_CENTER, truncate(&peer.version, 9), 10.5, DIM());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.74, row.center().y), Align2::LEFT_CENTER, truncate(&tunnel, 9), FONT_SM, MUTED());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.85, row.center().y), Align2::LEFT_CENTER, truncate(&peer.version, 9), FONT_SM, DIM());
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
         }
 
@@ -2715,7 +2622,7 @@ impl App {
             } else {
                 "当前筛选条件下没有成员"
             };
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, 11.5, DIM());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, FONT_BASE, DIM());
         }
     }
 
@@ -2733,7 +2640,7 @@ impl App {
         ui.add_space(10.0);
         if !running {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，启动后显示内核路由表", 11.5, DIM());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，启动后显示内核路由表", FONT_BASE, DIM());
             return;
         }
 
@@ -2748,7 +2655,7 @@ impl App {
         ];
         for (label, fx) in cols.iter() {
             let dx = if *fx == 0.0 { 14.0 } else { 0.0 };
-            txt(&p, Pos2::new(th.left() + th.width() * fx + dx, th.center().y), Align2::LEFT_CENTER, *label, 10.5, DIM());
+            txt(&p, Pos2::new(th.left() + th.width() * fx + dx, th.center().y), Align2::LEFT_CENTER, *label, FONT_SM, DIM());
         }
         p.hline(th.x_range(), th.bottom() - 0.5, Stroke::new(1.0, BORDER()));
 
@@ -2768,22 +2675,22 @@ impl App {
             shown += 1;
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
             let target = if route.ipv4.is_empty() { "—".to_owned() } else { route.ipv4.clone() };
-            mono(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, &target, 11.5, TEXT());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.18, row.center().y), Align2::LEFT_CENTER, truncate(&route.hostname, 14), 11.5, MUTED());
+            mono(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, &target, FONT_BASE, TEXT());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.18, row.center().y), Align2::LEFT_CENTER, truncate(&route.hostname, 14), FONT_BASE, MUTED());
             let hop = if route.next_hop.is_empty() { "本机" } else { route.next_hop.as_str() };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.36, row.center().y), Align2::LEFT_CENTER, truncate(hop, 16), 11.0, MUTED());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, format!("{:.0}", route.hops), 11.0, MUTED());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.36, row.center().y), Align2::LEFT_CENTER, truncate(hop, 16), FONT_SM, MUTED());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, format!("{:.0}", route.hops), FONT_SM, MUTED());
             let latency = if route.latency > 0.0 { format!("{:.1} ms", route.latency) } else { "—".to_owned() };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.63, row.center().y), Align2::LEFT_CENTER, latency, 11.0, lat_color(route.latency.max(0.0) as u32));
+            txt(&p, Pos2::new(row.left() + row.width() * 0.63, row.center().y), Align2::LEFT_CENTER, latency, FONT_SM, lat_color(route.latency.max(0.0) as u32));
             let proxy = if proxy.is_empty() { "—".to_owned() } else { proxy };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.75, row.center().y), Align2::LEFT_CENTER, truncate(&proxy, 20), 10.5, DIM());
+            txt(&p, Pos2::new(row.left() + row.width() * 0.75, row.center().y), Align2::LEFT_CENTER, truncate(&proxy, 20), FONT_SM, DIM());
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
         }
 
         if shown == 0 {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
             let message = if self.routes.is_empty() { "等待内核心路由数据…" } else { "当前筛选条件下没有路由" };
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, 11.5, DIM());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, FONT_BASE, DIM());
         }
     }
 
@@ -2812,25 +2719,32 @@ impl App {
 
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("后台服务").size(14.0).color(TEXT()));
+                ui.label(RichText::new("后台服务").size(FONT_LG).color(TEXT()));
                 ui.add_space(8.0);
                 let (color, text) = if self.service_running { (OK(), "运行中") } else { (ERR(), "不可用") };
-                ui.label(RichText::new(format!("● {text}")).size(10.5).color(color));
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, color);
+                ui.label(RichText::new(text).size(FONT_SM).color(color));
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if self.service_running {
-                    if ui.button("刷新状态").clicked() {
+                    if kit::button(ui, kit::Btn::new("刷新状态")).clicked() {
                         let _ = self.actions.send(service::Action::Refresh);
                         self.toast(&ctx, "正在刷新后台服务状态…", true);
                     }
-                } else if ui.button("启动后台服务").clicked() {
+                } else if kit::button(
+                    ui,
+                    kit::Btn::new("启动后台服务").kind(kit::BtnKind::Primary),
+                )
+                .clicked()
+                {
                     let _ = self.actions.send(service::Action::StartService);
                     self.toast(&ctx, "正在启动后台服务…", true);
                 }
-                ui.label(RichText::new(format!("{} 个网络实例", self.instances.len())).size(10.5).color(MUTED()));
+                ui.label(RichText::new(format!("{} 个网络实例", self.instances.len())).size(FONT_SM).color(MUTED()));
                 if let Some(err) = self.service_error.clone() {
-                    ui.label(RichText::new(truncate(&err, 48)).size(10.5).color(ERR()));
+                    ui.label(RichText::new(truncate(&err, 48)).size(FONT_SM).color(ERR()));
                 }
             });
         });
@@ -2838,9 +2752,9 @@ impl App {
         ui.add_space(8.0);
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("外观").size(14.0).color(TEXT()));
+                ui.label(RichText::new("外观").size(FONT_LG).color(TEXT()));
                 ui.add_space(8.0);
-                ui.label(RichText::new("主题会立即生效并记住选择").size(10.5).color(DIM()));
+                ui.label(RichText::new("主题会立即生效并记住选择").size(FONT_SM).color(DIM()));
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -2862,7 +2776,7 @@ impl App {
                     } else {
                         "跟随系统 · 当前深色"
                     };
-                    ui.label(RichText::new(hint).size(10.0).color(DIM()));
+                    ui.label(RichText::new(hint).size(FONT_XS).color(DIM()));
                 }
             });
         });
@@ -2872,7 +2786,7 @@ impl App {
         let kernel_running = self.active_running();
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("内核版本管理").size(14.0).color(TEXT()));
+                ui.label(RichText::new("内核版本管理").size(FONT_LG).color(TEXT()));
                 ui.add_space(8.0);
                 let current = if current_kernel.is_empty() {
                     if kernel_running {
@@ -2883,12 +2797,12 @@ impl App {
                 } else {
                     format!("当前内核：{current_kernel}")
                 };
-                ui.label(RichText::new(current).size(10.5).color(MUTED()));
+                ui.label(RichText::new(current).size(FONT_SM).color(MUTED()));
             });
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new("下载方式").size(11.5).color(MUTED()));
+                ui.label(RichText::new("下载方式").size(FONT_BASE).color(MUTED()));
                 egui::ComboBox::from_id_salt("kernel-proxy")
                     .selected_text(self.proxy_label())
                     .width(240.0)
@@ -2902,16 +2816,16 @@ impl App {
                         }
                         ui.selectable_value(&mut self.kernel_proxy, "mirror".to_owned(), "自定义镜像前缀");
                     });
-                if ui.button("检测本地代理").clicked() {
+                if kit::button(ui, kit::Btn::new("检测本地代理")).clicked() {
                     let _ = self.actions.send(service::Action::DetectProxies);
                 }
                 if self.proxies_scanned && self.proxies.is_empty() {
-                    ui.label(RichText::new("未发现可用代理").size(10.0).color(DIM()));
+                    ui.label(RichText::new("未发现可用代理").size(FONT_XS).color(DIM()));
                 }
             });
             if self.kernel_proxy == "mirror" {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("镜像前缀").size(11.5).color(MUTED()));
+                    ui.label(RichText::new("镜像前缀").size(FONT_BASE).color(MUTED()));
                     let width = (ui.available_width() - 4.0).max(160.0);
                     ui.add_sized(
                         [width, 26.0],
@@ -2923,7 +2837,7 @@ impl App {
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("目标版本").size(11.5).color(MUTED()));
+                ui.label(RichText::new("目标版本").size(FONT_BASE).color(MUTED()));
                 let selected = if self.selected_version.is_empty() {
                     "最新版本（自动选择）".to_owned()
                 } else {
@@ -2939,9 +2853,16 @@ impl App {
                             ui.selectable_value(&mut self.selected_version, version.clone(), version);
                         }
                     });
-                if ui
-                    .add_enabled(!self.releases_loading, egui::Button::new(if self.releases_loading { "获取中…" } else { "获取版本列表" }))
-                    .clicked()
+                if kit::button(
+                    ui,
+                    kit::Btn::new(if self.releases_loading {
+                        "获取中…"
+                    } else {
+                        "获取版本列表"
+                    })
+                    .enabled(!self.releases_loading),
+                )
+                .clicked()
                 {
                     let proxy = self.effective_proxy();
                     self.releases_loading = true;
@@ -2953,33 +2874,37 @@ impl App {
                 if let Some(latest) = &info.latest {
                     ui.label(
                         RichText::new(format!("GitHub 最新版本：{latest} · 共 {} 个可用版本", info.versions.len()))
-                            .size(10.5)
+                            .size(FONT_SM)
                             .color(OK()),
                     );
                 }
             }
             if let Some(err) = self.releases_error.clone() {
-                ui.label(RichText::new(truncate(&err, 96)).size(10.5).color(ERR()));
+                ui.label(RichText::new(truncate(&err, 96)).size(FONT_SM).color(ERR()));
             }
 
             ui.add_space(8.0);
             let busy = self.kernel.as_ref().map(|k| !k.terminal()).unwrap_or(false);
             ui.horizontal(|ui| {
                 let can_update = self.service_running && !busy;
-                if ui
-                    .add_enabled(
-                        can_update,
-                        egui::Button::new(RichText::new("下载并安装").color(Color32::WHITE)).fill(ACCENT()),
-                    )
-                    .clicked()
+                if kit::button(
+                    ui,
+                    kit::Btn::new("下载并安装")
+                        .kind(kit::BtnKind::Primary)
+                        .enabled(can_update),
+                )
+                .clicked()
                 {
                     self.start_kernel_update(&ctx);
                 }
-                if busy && ui.button("取消更新").clicked() {
+                if busy
+                    && kit::button(ui, kit::Btn::new("取消更新"))
+                        .clicked()
+                {
                     let _ = self.actions.send(service::Action::KernelCancel);
                 }
                 if let Some(kernel) = &self.kernel {
-                    ui.label(RichText::new(format!("{} · {:.0}%", kernel.phase_label(), kernel.percent)).size(10.5).color(MUTED()));
+                    ui.label(RichText::new(format!("{} · {:.0}%", kernel.phase_label(), kernel.percent)).size(FONT_SM).color(MUTED()));
                 }
             });
 
@@ -3009,7 +2934,7 @@ impl App {
                 };
                 ui.label(
                     RichText::new(format!("{} · {} · {}", kernel.phase_label(), detail, truncate(&kernel.message, 56)))
-                        .size(10.5)
+                        .size(FONT_SM)
                         .color(color),
                 );
             }
@@ -3017,22 +2942,22 @@ impl App {
 
         ui.add_space(8.0);
         card_frame().show(ui, |ui| {
-            ui.label(RichText::new("开机自启").size(14.0).color(TEXT()));
+            ui.label(RichText::new("开机自启").size(FONT_LG).color(TEXT()));
             ui.add_space(4.0);
             let current_enabled = self.autostart.as_ref().map(|a| a.enabled).unwrap_or(false);
             let mut enabled = current_enabled;
             let mut minimized = self.autostart_min;
             ui.horizontal(|ui| {
-                if switch(ui, enabled) {
+                if kit::switch(ui, enabled) {
                     enabled = !enabled;
                 }
-                ui.label(RichText::new("登录时自动启动").size(11.5).color(MUTED()));
+                ui.label(RichText::new("登录时自动启动").size(FONT_BASE).color(MUTED()));
             });
             ui.horizontal(|ui| {
-                if switch(ui, minimized) {
+                if kit::switch(ui, minimized) {
                     minimized = !minimized;
                 }
-                ui.label(RichText::new("启动后最小化到托盘").size(11.5).color(MUTED()));
+                ui.label(RichText::new("启动后最小化到托盘").size(FONT_BASE).color(MUTED()));
             });
             if enabled != current_enabled || (enabled && minimized != self.autostart_min) {
                 self.autostart_min = minimized;
@@ -3063,10 +2988,10 @@ impl App {
                 } else {
                     format!("注册路径：{path}")
                 };
-                ui.label(RichText::new(truncate(&text, 96)).size(10.5).color(if mismatch { WARN() } else { MUTED() }));
+                ui.label(RichText::new(truncate(&text, 96)).size(FONT_SM).color(if mismatch { WARN() } else { MUTED() }));
                 if mismatch {
-                    ui.label(RichText::new("注册路径与当前程序位置不一致，自启动将无法生效。").size(10.5).color(WARN()));
-                    if ui.button("修复自启路径").clicked() {
+                    ui.label(RichText::new("注册路径与当前程序位置不一致，自启动将无法生效。").size(FONT_SM).color(WARN()));
+                    if kit::button(ui, kit::Btn::new("修复自启路径")).clicked() {
                         let _ = self.actions.send(service::Action::AutostartSet { enabled: true, minimized: registered_min });
                         self.toast(&ctx, "正在重新注册自启动…", true);
                     }
@@ -3076,7 +3001,7 @@ impl App {
 
         ui.add_space(8.0);
         card_frame().show(ui, |ui| {
-            ui.label(RichText::new(format!("EasyTier 原生客户端 {VERSION}")).size(12.0).color(MUTED()));
+            ui.label(RichText::new(format!("EasyTier 原生客户端 {VERSION}")).size(FONT_BASE).color(MUTED()));
         });
     }
 
@@ -3087,7 +3012,7 @@ impl App {
 
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 340.0), Sense::hover());
         card(&p, r);
-        txt(&p, Pos2::new(r.left() + 18.0, r.top() + 16.0), Align2::LEFT_TOP, "实时网络流量", 14.0, TEXT());
+        txt(&p, Pos2::new(r.left() + 18.0, r.top() + 16.0), Align2::LEFT_TOP, "实时网络流量", FONT_LG, TEXT());
 
         let (last_rx, last_tx) = *self.history.back().unwrap_or(&(0.0, 0.0));
         let peak = self.history.iter().map(|(a, b)| a.max(*b)).fold(0.0f32, f32::max);
@@ -3095,15 +3020,15 @@ impl App {
         let legend: [(String, Color32); 3] = [
             (format!("↓ {}", service::format_speed(last_rx)), RX()),
             (format!("↑ {}", service::format_speed(last_tx)), TX()),
-            (format!("★ 峰值 {}", service::format_speed(peak)), WARN()),
+            (format!("峰值 {}", service::format_speed(peak)), WARN()),
         ];
         let mut x = r.right() - 18.0;
         for (label, col) in legend.iter().rev() {
-            let lw = text_w(label, 10.5) + 22.0;
+            let lw = text_w(label, FONT_SM) + 22.0;
             x -= lw;
             p.rect_filled(Rect::from_min_size(Pos2::new(x, r.top() + 16.0), Vec2::new(lw, 20.0)), CornerRadius::same(10), col.gamma_multiply(0.14));
             p.circle_filled(Pos2::new(x + 10.0, r.top() + 26.0), 3.0, *col);
-            txt(&p, Pos2::new(x + 18.0, r.top() + 26.0), Align2::LEFT_CENTER, label, 10.5, *col);
+            txt(&p, Pos2::new(x + 18.0, r.top() + 26.0), Align2::LEFT_CENTER, label, FONT_SM, *col);
             x -= 6.0;
         }
 
@@ -3113,11 +3038,11 @@ impl App {
             let frac = i as f32 / 4.0;
             let y = plot.bottom() - plot.height() * frac;
             p.hline(plot.x_range(), y, Stroke::new(1.0, line_soft()));
-            txt(&p, Pos2::new(plot.left() - 8.0, y), Align2::RIGHT_CENTER, service::format_speed(max * frac), 9.5, MUTED());
+            txt(&p, Pos2::new(plot.left() - 8.0, y), Align2::RIGHT_CENTER, service::format_speed(max * frac), FONT_XS, MUTED());
         }
 
         if !running {
-            txt(&p, Pos2::new(plot.center().x, plot.center().y), Align2::CENTER_CENTER, "网络未运行", 12.0, DIM());
+            txt(&p, Pos2::new(plot.center().x, plot.center().y), Align2::CENTER_CENTER, "网络未运行", FONT_BASE, DIM());
         } else {
             let n = self.history.len();
             if n >= 2 {
@@ -3155,23 +3080,28 @@ impl App {
             }
         }
 
-        txt(&p, Pos2::new(plot.left(), plot.bottom() + 10.0), Align2::LEFT_TOP, "60 秒前", 10.0, DIM());
-        txt(&p, Pos2::new(plot.right(), plot.bottom() + 10.0), Align2::RIGHT_TOP, "现在", 10.0, DIM());
+        txt(&p, Pos2::new(plot.left(), plot.bottom() + 10.0), Align2::LEFT_TOP, "60 秒前", FONT_XS, DIM());
+        txt(&p, Pos2::new(plot.right(), plot.bottom() + 10.0), Align2::RIGHT_TOP, "现在", FONT_XS, DIM());
 
         ui.add_space(12.0);
-        let gap = 12.0;
-        let cw = (w - gap * 2.0) / 3.0;
+        let gap = GAP;
+        let cw = (w - gap * 3.0) / 4.0;
         let (srow, _) = ui.allocate_exact_size(Vec2::new(w, 80.0), Sense::hover());
-        let stats: [(&str, String, Color32); 3] = [
+        let stats: [(&str, String, Color32); 4] = [
             ("当前下行", service::format_speed(last_rx), RX()),
             ("当前上行", service::format_speed(last_tx), TX()),
             ("近 60 秒峰值", service::format_speed(peak), WARN()),
+            (
+                "本次累计",
+                service::format_bytes(self.session_rx + self.session_tx),
+                TEXT(),
+            ),
         ];
         for (i, (title, value, col)) in stats.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(srow.left() + i as f32 * (cw + gap), srow.top()), Vec2::new(cw, 80.0));
             card(&p, r);
-            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 14.0), Align2::LEFT_TOP, *title, 11.0, MUTED());
-            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 38.0), Align2::LEFT_TOP, value, 18.0, *col);
+            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 14.0), Align2::LEFT_TOP, *title, FONT_SM, MUTED());
+            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 38.0), Align2::LEFT_TOP, value, FONT_XL, *col);
         }
     }
 
@@ -3227,11 +3157,11 @@ impl App {
 
         if let Some(err) = self.config_error.clone() {
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("配置解析失败").size(13.0).color(ERR()));
-                ui.label(RichText::new(err).size(11.0).color(MUTED()));
+                ui.label(RichText::new("配置解析失败").size(FONT_BODY).color(ERR()));
+                ui.label(RichText::new(err).size(FONT_SM).color(MUTED()));
                 ui.label(
                     RichText::new("可点击「重置」重新读取服务端保存的配置。")
-                        .size(10.5)
+                        .size(FONT_SM)
                         .color(DIM()),
                 );
             });
@@ -3241,71 +3171,77 @@ impl App {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("实例配置").size(14.0).strong().color(TEXT()));
+                ui.label(RichText::new("实例配置").size(FONT_LG).strong().color(TEXT()));
                 if self.config_dirty {
                     ui.add_space(2.0);
-                    ui.label(RichText::new("● 未保存").size(10.0).color(WARN()));
+                    kit::chip(ui, "未保存", WARN(), WARN().gamma_multiply(0.14));
                 }
                 if let Some(busy) = self.busy {
                     ui.add_space(2.0);
-                    ui.label(RichText::new(busy).size(10.5).color(MUTED()));
+                    ui.label(RichText::new(busy).size(FONT_SM).color(MUTED()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let save = egui::Button::new(
-                        RichText::new("保存配置").size(11.0).color(Color32::WHITE),
+                    if kit::button(
+                        ui,
+                        kit::Btn::new("保存配置")
+                            .kind(kit::BtnKind::Primary)
+                            .width(80.0),
                     )
-                    .fill(ACCENT())
-                    .min_size(Vec2::new(72.0, 26.0));
-                    if ui.add(save).clicked() {
+                    .clicked()
+                    {
                         save_clicked = true;
                     }
-                    if ui
-                        .add_sized(
-                            [52.0, 26.0],
-                            egui::Button::new(RichText::new("重置").size(11.0)),
-                        )
-                        .on_hover_text("丢弃修改，恢复服务端保存的配置")
-                        .clicked()
-                    {
-                        reset_clicked = true;
-                    }
-                    if ui
-                        .add_sized(
-                            [88.0, 26.0],
-                            egui::Button::new(RichText::new("剪贴板导入").size(11.0)),
-                        )
-                        .on_hover_text("读取剪贴板中的 TOML 并填入表单")
-                        .clicked()
-                    {
-                        clipboard_clicked = true;
-                    }
-                    if ui
-                        .add_sized(
-                            [78.0, 26.0],
-                            egui::Button::new(RichText::new("复制 TOML").size(11.0)),
-                        )
-                        .on_hover_text("复制当前配置到剪贴板")
-                        .clicked()
+                    ui.add_space(6.0);
+                    if kit::button(
+                        ui,
+                        kit::Btn::new("复制")
+                            .width(46.0)
+                            .tip("复制当前配置 TOML 到剪贴板"),
+                    )
+                    .clicked()
                     {
                         copy_clicked = true;
                     }
-                    if ui
-                        .add_sized(
-                            [46.0, 26.0],
-                            egui::Button::new(RichText::new("删除").size(11.0).color(ERR())),
-                        )
-                        .on_hover_text("移除当前实例及其本地配置")
-                        .clicked()
+                    if kit::button(
+                        ui,
+                        kit::Btn::new("导入")
+                            .width(46.0)
+                            .tip("读取剪贴板中的 TOML 并填入表单"),
+                    )
+                    .clicked()
+                    {
+                        clipboard_clicked = true;
+                    }
+                    if kit::button(
+                        ui,
+                        kit::Btn::new("重置")
+                            .width(46.0)
+                            .tip("丢弃修改，恢复服务端保存的配置"),
+                    )
+                    .clicked()
+                    {
+                        reset_clicked = true;
+                    }
+                    ui.add_space(6.0);
+                    if kit::button(
+                        ui,
+                        kit::Btn::new("删除")
+                            .kind(kit::BtnKind::Danger)
+                            .width(46.0)
+                            .tip("移除当前实例及其本地配置"),
+                    )
+                    .clicked()
                     {
                         delete_clicked = true;
                     }
-                    if ui
-                        .add_sized(
-                            [46.0, 26.0],
-                            egui::Button::new(RichText::new("克隆").size(11.0)),
-                        )
-                        .on_hover_text("以当前配置创建一个新实例")
-                        .clicked()
+                    if kit::button(
+                        ui,
+                        kit::Btn::new("克隆")
+                            .kind(kit::BtnKind::Ghost)
+                            .width(46.0)
+                            .tip("以当前配置创建一个新实例"),
+                    )
+                    .clicked()
                     {
                         clone_clicked = true;
                     }
@@ -3327,15 +3263,11 @@ impl App {
                             .hint_text("用于验证节点归属"),
                     )
                     .changed();
-                if ui
-                    .add_sized(
-                        [50.0, FORM_ROW_H],
-                        egui::Button::new(
-                            RichText::new(if secret_visible { "隐藏" } else { "显示" })
-                                .size(11.0),
-                        ),
-                    )
-                    .clicked()
+                if kit::button(
+                    ui,
+                    kit::Btn::new(if secret_visible { "隐藏" } else { "显示" }).width(50.0),
+                )
+                .clicked()
                 {
                     secret_visible = !secret_visible;
                 }
@@ -3347,7 +3279,7 @@ impl App {
                 form_label(ui, "组网方式");
                 let method = if cfg.networking_method == 2 { 1 } else { 0 };
                 if let Some(picked) =
-                    segmented(ui, "config-method", &["指定节点", "独立网络"], method)
+                    kit::segmented(ui, "config-method", &["指定节点", "独立网络"], method)
                 {
                     cfg.networking_method = if picked == 1 { 2 } else { 1 };
                     changed = true;
@@ -3359,7 +3291,7 @@ impl App {
                     } else {
                         "主动连接公共服务器或指定节点"
                     })
-                    .size(10.0)
+                    .size(FONT_XS)
                     .color(DIM()),
                 );
             });
@@ -3367,23 +3299,29 @@ impl App {
                 let toggle = if self.peer_urls_open { "收起" } else { "展开" };
                 ui.horizontal(|ui| {
                     ui.add_space(FORM_LABEL_W);
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(format!(
-                                    "公共服务器 {} · {toggle}",
-                                    cfg.peer_urls.len()
-                                ))
-                                .size(11.0)
-                                .color(MUTED()),
-                            )
-                            .frame(false),
-                        )
-                        .clicked()
+                    let chevron = if self.peer_urls_open {
+                        icons::Icon::ChevronRight
+                    } else {
+                        icons::Icon::ChevronDown
+                    };
+                    let label = format!(
+                        "公共服务器 {} · {toggle}",
+                        cfg.peer_urls.len()
+                    );
+                    if kit::button(
+                        ui,
+                        kit::Btn::new(&label)
+                            .kind(kit::BtnKind::Ghost)
+                            .icon(chevron)
+                            .height(CONTROL_H_SM),
+                    )
+                    .clicked()
                     {
                         self.peer_urls_open = !self.peer_urls_open;
                     }
-                    if ui.small_button("浏览公共节点").clicked() {
+                    if kit::button(ui, kit::Btn::new("浏览公共节点").height(CONTROL_H_SM))
+                        .clicked()
+                    {
                         open_picker = true;
                     }
                 });
@@ -3416,7 +3354,7 @@ impl App {
                             }),
                     )
                     .changed();
-                ui.label(RichText::new("/").size(12.0).color(DIM()));
+                ui.label(RichText::new("/").size(FONT_BASE).color(DIM()));
                 changed |= ui
                     .add_sized(
                         [52.0, FORM_ROW_H],
@@ -3426,16 +3364,21 @@ impl App {
                     )
                     .changed();
                 ui.add_space(6.0);
-                if switch(ui, cfg.dhcp) {
+                if kit::switch(ui, cfg.dhcp) {
                     cfg.dhcp = !cfg.dhcp;
                     changed = true;
                 }
-                ui.label(RichText::new("DHCP").size(11.0).color(MUTED()));
+                ui.label(RichText::new("DHCP").size(FONT_SM).color(MUTED()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("复制")
-                        .on_hover_text("复制当前实际虚拟 IP")
-                        .clicked()
+                    if kit::button(
+                        ui,
+                        kit::Btn::new("复制")
+                            .kind(kit::BtnKind::Ghost)
+                            .icon(icons::Icon::Copy)
+                            .height(CONTROL_H_SM)
+                            .tip("复制当前实际虚拟 IP"),
+                    )
+                    .clicked()
                     {
                         copy_vip = true;
                     }
@@ -3452,24 +3395,24 @@ impl App {
                     )
                     .changed();
                 ui.add_space(6.0);
-                ui.label(RichText::new("远程管理门户端口").size(10.0).color(DIM()));
+                ui.label(RichText::new("远程管理门户端口").size(FONT_XS).color(DIM()));
             });
             ui.horizontal(|ui| {
                 form_label(ui, "开机自启");
-                if switch(ui, auto_start) {
+                if kit::switch(ui, auto_start) {
                     auto_start = !auto_start;
                     changed = true;
                 }
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("随系统启动自动运行该网络")
-                        .size(10.0)
+                        .size(FONT_XS)
                         .color(DIM()),
                 );
             });
             ui.horizontal(|ui| {
                 form_label(ui, "远程管理");
-                if switch(ui, remote) {
+                if kit::switch(ui, remote) {
                     remote = !remote;
                     if remote && whitelist.trim().is_empty() {
                         if let Some(cidr) = network_cidr(&cfg.virtual_ipv4, cfg.network_length) {
@@ -3481,7 +3424,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("通过虚拟网访问本机 RPC 门户")
-                        .size(10.0)
+                        .size(FONT_XS)
                         .color(DIM()),
                 );
             });
@@ -3497,20 +3440,25 @@ impl App {
                     if !vip_now.is_empty() && remote_port > 0 {
                         ui.label(
                             RichText::new(format!("远端 RPC 地址：{vip_now}:{remote_port}"))
-                                .size(10.5)
+                                .size(FONT_SM)
                                 .color(MUTED()),
                         );
-                        if ui
-                            .small_button("复制")
-                            .on_hover_text("复制远端可访问的 RPC 地址")
-                            .clicked()
+                        if kit::button(
+                            ui,
+                            kit::Btn::new("复制")
+                                .kind(kit::BtnKind::Ghost)
+                                .icon(icons::Icon::Copy)
+                                .height(CONTROL_H_SM)
+                                .tip("复制远端可访问的 RPC 地址"),
+                        )
+                        .clicked()
                         {
                             copy_remote = true;
                         }
                     } else {
                         ui.label(
                             RichText::new("启动网络获取虚拟 IP 后，远端可用 虚拟IP:RPC端口 访问")
-                                .size(10.0)
+                                .size(FONT_XS)
                                 .color(DIM()),
                         );
                     }
@@ -3521,7 +3469,7 @@ impl App {
                         RichText::new(
                             "门户监听 0.0.0.0，仅白名单网段可访问；修改后需保存并重启网络生效。",
                         )
-                        .size(10.0)
+                        .size(FONT_XS)
                         .color(DIM()),
                     );
                 });
@@ -3543,7 +3491,7 @@ impl App {
                     .position(|(_, value)| value == &level.as_str())
                     .unwrap_or(0);
                 if let Some(picked) =
-                    segmented(ui, "config-console-level", &labels, selected)
+                    kit::segmented(ui, "config-console-level", &labels, selected)
                 {
                     level = levels[picked].1.to_owned();
                     changed = true;
@@ -3561,7 +3509,7 @@ impl App {
                         } else {
                             "展开高级设置"
                         })
-                        .size(11.0)
+                        .size(FONT_SM)
                         .color(MUTED()),
                     )
                     .frame(false),
@@ -3575,14 +3523,14 @@ impl App {
         if show_advanced {
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("监听与转发").size(14.0).strong().color(TEXT()));
+                ui.label(RichText::new("监听与转发").size(FONT_LG).strong().color(TEXT()));
                 ui.add_space(6.0);
-                ui.label(RichText::new("监听器").size(11.0).color(MUTED()));
+                ui.label(RichText::new("监听器").size(FONT_SM).color(MUTED()));
                 changed |= string_list(ui, &mut cfg.listener_urls, "tcp://0.0.0.0:11010");
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("映射监听器（公网地址/NAT 场景，可留空）")
-                        .size(11.0)
+                        .size(FONT_SM)
                         .color(MUTED()),
                 );
                 changed |= string_list(ui, &mut cfg.mapped_listeners, "tcp://1.2.3.4:11223");
@@ -3639,15 +3587,15 @@ impl App {
                 }
 
                 ui.add_space(8.0);
-                ui.label(RichText::new("端口转发").size(11.0).color(MUTED()));
+                ui.label(RichText::new("端口转发").size(FONT_SM).color(MUTED()));
                 changed |= port_forwards_editor(ui, &mut cfg.port_forwards);
             });
 
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("路由与子网").size(14.0).strong().color(TEXT()));
+                ui.label(RichText::new("路由与子网").size(FONT_LG).strong().color(TEXT()));
                 ui.add_space(6.0);
-                ui.label(RichText::new("子网代理").size(11.0).color(MUTED()));
+                ui.label(RichText::new("子网代理").size(FONT_SM).color(MUTED()));
                 changed |= string_list(ui, &mut cfg.proxy_cidrs, "10.0.0.0/24");
                 ui.add_space(6.0);
                 if bool_toggle_row(ui, "手动路由", &mut cfg.enable_manual_routes) {
@@ -3656,7 +3604,7 @@ impl App {
                 if cfg.enable_manual_routes {
                     changed |= string_list(ui, &mut cfg.routes, "192.168.0.0/16");
                 }
-                ui.label(RichText::new("出口节点").size(11.0).color(MUTED()));
+                ui.label(RichText::new("出口节点").size(FONT_SM).color(MUTED()));
                 changed |= string_list(ui, &mut cfg.exit_nodes, "10.144.144.1");
                 changed |= opt_toggle_row(ui, "启用出口节点", &mut cfg.enable_exit_node);
                 changed |= opt_toggle_row(
@@ -3671,7 +3619,7 @@ impl App {
 
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("协议与性能").size(14.0).strong().color(TEXT()));
+                ui.label(RichText::new("协议与性能").size(FONT_LG).strong().color(TEXT()));
                 ui.add_space(6.0);
                 ui.columns(2, |cols| {
                     changed |= bool_toggle_row(&mut cols[0], "延迟优先", &mut cfg.latency_first);
@@ -3733,7 +3681,7 @@ impl App {
                 });
                 ui.label(
                     RichText::new("UDP 广播中继仅 Windows；Magic DNS 会修改系统 DNS")
-                        .size(10.5)
+                        .size(FONT_SM)
                         .color(DIM()),
                 );
                 ui.add_space(4.0);
@@ -3751,7 +3699,7 @@ impl App {
                         changed = true;
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new("0 = 内核默认").size(10.0).color(DIM()));
+                    ui.label(RichText::new("0 = 内核默认").size(FONT_XS).color(DIM()));
                 });
                 ui.horizontal(|ui| {
                     form_label(ui, "入站限速 B/s");
@@ -3769,7 +3717,7 @@ impl App {
                         changed = true;
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new("0 = 不限速").size(10.0).color(DIM()));
+                    ui.label(RichText::new("0 = 不限速").size(FONT_XS).color(DIM()));
                 });
                 changed |= text_row(ui, "TUN 接口名", &mut cfg.dev_name, "留空自动生成");
                 changed |= text_row(ui, "凭据文件", &mut cfg.credential_file, "留空使用默认");
@@ -3786,7 +3734,7 @@ impl App {
                         } else {
                             "查看 / 编辑 TOML"
                         })
-                        .size(11.0)
+                        .size(FONT_SM)
                         .color(MUTED()),
                     )
                     .frame(false),
@@ -3807,11 +3755,11 @@ impl App {
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("TOML 源码").size(14.0).strong().color(TEXT()));
+                    ui.label(RichText::new("TOML 源码").size(FONT_LG).strong().color(TEXT()));
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new("编辑后自动同步到上方表单；高级设置未覆盖的参数会原样保留")
-                            .size(10.0)
+                            .size(FONT_XS)
                             .color(DIM()),
                     );
                 });
@@ -3835,11 +3783,11 @@ impl App {
                 }
                 if let Some(err) = &toml_error {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format!("解析失败：{err}")).size(10.5).color(ERR()));
+                    ui.label(RichText::new(format!("解析失败：{err}")).size(FONT_SM).color(ERR()));
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("应用到表单").clicked() {
+                    if kit::button(ui, kit::Btn::new("应用到表单")).clicked() {
                         toml_edited = true;
                         match apply_toml_draft(&toml_draft, &inst.id, &mut cfg) {
                             Ok(extra) => {
@@ -3850,7 +3798,7 @@ impl App {
                             Err(e) => toml_error = Some(e),
                         }
                     }
-                    if ui.button("用表单刷新 TOML").clicked() {
+                    if kit::button(ui, kit::Btn::new("用表单刷新 TOML")).clicked() {
                         toml_draft = config::encode_with_extras(&cfg, &toml_extra, true);
                         toml_error = None;
                         toml_edited = true;
@@ -3859,7 +3807,7 @@ impl App {
                     if extra_count > 0 {
                         ui.label(
                             RichText::new(format!("保留 {extra_count} 组额外参数"))
-                                .size(10.0)
+                                .size(FONT_XS)
                                 .color(MUTED()),
                         );
                     }
@@ -3936,7 +3884,7 @@ impl App {
         let w = ui.available_width();
         let p = ui.painter().clone();
 
-        let mono = |color: Color32| egui::TextFormat::simple(FontId::monospace(10.5), color);
+        let mono = |color: Color32| egui::TextFormat::simple(FontId::monospace(FONT_SM), color);
         let mut text = String::new();
         let mut job = egui::text::LayoutJob::default();
         let mut shown = 0usize;
@@ -3972,24 +3920,24 @@ impl App {
 
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 540.0), Sense::hover());
         card(&p, r);
-        txt(&p, Pos2::new(r.left() + 18.0, r.top() + 16.0), Align2::LEFT_TOP, "运行日志", 14.0, TEXT());
+        txt(&p, Pos2::new(r.left() + 18.0, r.top() + 16.0), Align2::LEFT_TOP, "运行日志", FONT_LG, TEXT());
         let running = self.active_running();
         if !running {
-            let tag_x = r.left() + 18.0 + text_w("运行日志", 14.0) + 10.0;
-            txt(&p, Pos2::new(tag_x, r.top() + 19.0), Align2::LEFT_TOP, "(网络未运行)", 10.5, DIM());
+            let tag_x = r.left() + 18.0 + text_w("运行日志", FONT_LG) + 10.0;
+            txt(&p, Pos2::new(tag_x, r.top() + 19.0), Align2::LEFT_TOP, "(网络未运行)", FONT_SM, DIM());
         }
 
         let filters = [LogFilter::All, LogFilter::Info, LogFilter::Warn, LogFilter::Error];
         let mut x = r.right() - 18.0;
         for filter in filters.iter().rev() {
             let label = filter.label();
-            let cw = text_w(label, 10.0) + 16.0;
+            let cw = text_w(label, FONT_XS) + 16.0;
             x -= cw;
             let rect = Rect::from_min_size(Pos2::new(x, r.top() + 14.0), Vec2::new(cw, 20.0));
             let resp = ui.interact(rect, egui::Id::new(("log-filter", label)), Sense::click());
             let active = self.log_filter == *filter;
             p.rect_filled(rect, CornerRadius::same(10), if active { filter.color().gamma_multiply(0.16) } else { CARD_HI() });
-            txt(&p, rect.center(), Align2::CENTER_CENTER, label, 10.0, if active { filter.color() } else { MUTED() });
+            txt(&p, rect.center(), Align2::CENTER_CENTER, label, FONT_XS, if active { filter.color() } else { MUTED() });
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -3999,7 +3947,7 @@ impl App {
             x -= 6.0;
         }
         x -= 6.0;
-        let copy_w = text_w("复制", 10.0) + 16.0;
+        let copy_w = text_w("复制", FONT_XS) + 16.0;
         x -= copy_w;
         let copy_rect = Rect::from_min_size(Pos2::new(x, r.top() + 14.0), Vec2::new(copy_w, 20.0));
         let copy_resp = ui
@@ -4065,33 +4013,13 @@ impl App {
     }
 }
 
-fn switch(ui: &mut egui::Ui, on: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let p = ui.painter();
-    p.rect_filled(
-        rect,
-        CornerRadius::same(11),
-        if on { OK().gamma_multiply(0.85) } else { CARD_HI() },
-    );
-    let knob_x = if on {
-        rect.right() - 11.0
-    } else {
-        rect.left() + 11.0
-    };
-    p.circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, Color32::WHITE);
-    resp.clicked()
-}
-
 const FORM_LABEL_W: f32 = 104.0;
 const FORM_ROW_H: f32 = 28.0;
 
 fn form_label(ui: &mut egui::Ui, text: &str) {
     ui.add_sized(
         [FORM_LABEL_W, FORM_ROW_H],
-        egui::Label::new(RichText::new(text).size(11.5).color(MUTED())).halign(egui::Align::LEFT),
+        egui::Label::new(RichText::new(text).size(FONT_SM).color(MUTED())).halign(egui::Align::LEFT),
     );
 }
 
@@ -4103,14 +4031,14 @@ fn section_title(ui: &mut egui::Ui, title: &str) {
     let cy = rect.center().y;
     p.circle_filled(Pos2::new(rect.left() + 3.0, cy), 2.5, ACCENT());
     p.text(
-        Pos2::new(rect.left() + 12.0, cy),
+        Pos2::new(rect.left() + GAP, cy),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(12.0),
+        FontId::proportional(FONT_BODY),
         TEXT(),
     );
-    let galley = p.layout_no_wrap(title.to_owned(), FontId::proportional(12.0), TEXT());
-    let line_x = rect.left() + 12.0 + galley.size().x + 10.0;
+    let galley = p.layout_no_wrap(title.to_owned(), FontId::proportional(FONT_BODY), TEXT());
+    let line_x = rect.left() + GAP + galley.size().x + 10.0;
     if line_x < rect.right() - 4.0 {
         p.line_segment(
             [Pos2::new(line_x, cy), Pos2::new(rect.right(), cy)],
@@ -4118,45 +4046,6 @@ fn section_title(ui: &mut egui::Ui, title: &str) {
         );
     }
     ui.add_space(6.0);
-}
-
-fn segmented(ui: &mut egui::Ui, id: &str, options: &[&str], selected: usize) -> Option<usize> {
-    let widths: Vec<f32> = options
-        .iter()
-        .map(|label| text_w(label, 11.0) + 22.0)
-        .collect();
-    let total: f32 = widths.iter().sum::<f32>() + 4.0;
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(total, FORM_ROW_H), Sense::hover());
-    let p = ui.painter().clone();
-    p.rect_filled(rect, CornerRadius::same(8), CARD_HI());
-    let mut chosen = None;
-    let mut x = rect.left() + 2.0;
-    for (i, label) in options.iter().enumerate() {
-        let seg = Rect::from_min_size(
-            Pos2::new(x, rect.top() + 2.0),
-            Vec2::new(widths[i], FORM_ROW_H - 4.0),
-        );
-        let resp = ui.interact(seg, egui::Id::new((id, i)), Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if i == selected {
-            p.rect_filled(seg, CornerRadius::same(6), theme::selection_fill());
-        }
-        p.text(
-            seg.center(),
-            Align2::CENTER_CENTER,
-            *label,
-            FontId::proportional(11.0),
-            if i == selected { TEXT() } else { MUTED() },
-        );
-        if resp.clicked() {
-            chosen = Some(i);
-        }
-        x += widths[i];
-    }
-    chosen
 }
 
 fn read_clipboard_text() -> Result<String, String> {
@@ -4198,11 +4087,11 @@ fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) -> b
 fn bool_toggle_row(ui: &mut egui::Ui, label: &str, value: &mut bool) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        if switch(ui, *value) {
+        if kit::switch(ui, *value) {
             *value = !*value;
             changed = true;
         }
-        ui.label(RichText::new(label).size(11.5).color(MUTED()));
+        ui.label(RichText::new(label).size(FONT_BASE).color(MUTED()));
     });
     changed
 }
@@ -4210,11 +4099,11 @@ fn bool_toggle_row(ui: &mut egui::Ui, label: &str, value: &mut bool) -> bool {
 fn opt_toggle_row(ui: &mut egui::Ui, label: &str, value: &mut Option<bool>) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        if switch(ui, *value == Some(true)) {
+        if kit::switch(ui, *value == Some(true)) {
             *value = Some(*value != Some(true));
             changed = true;
         }
-        ui.label(RichText::new(label).size(11.5).color(MUTED()));
+        ui.label(RichText::new(label).size(FONT_BASE).color(MUTED()));
     });
     changed
 }
@@ -4225,17 +4114,13 @@ fn string_list(ui: &mut egui::Ui, values: &mut Vec<String>, placeholder: &str) -
     for (i, value) in values.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 36.0).max(100.0);
-            changed |= ui
-                .add_sized(
-                    [w, FORM_ROW_H],
-                    egui::TextEdit::singleline(value).hint_text(placeholder),
-                )
-                .changed();
             if ui
-                .add_sized([28.0, FORM_ROW_H], egui::Button::new("−"))
-                .on_hover_text("移除此项")
-                .clicked()
+                .add_sized([w, FORM_ROW_H], egui::TextEdit::singleline(value).hint_text(placeholder))
+                .changed()
             {
+                changed = true;
+            }
+            if kit::icon_button(ui, icons::Icon::Minus, "移除此项", true).clicked() {
                 remove = Some(i);
             }
         });
@@ -4244,12 +4129,14 @@ fn string_list(ui: &mut egui::Ui, values: &mut Vec<String>, placeholder: &str) -
         values.remove(i);
         changed = true;
     }
-    if ui
-        .add_sized(
-            [76.0, 24.0],
-            egui::Button::new(RichText::new("+ 添加").size(11.0)),
-        )
-        .clicked()
+    if kit::button(
+        ui,
+        kit::Btn::new("添加")
+            .icon(icons::Icon::Plus)
+            .width(76.0)
+            .height(theme::CONTROL_H_SM),
+    )
+    .clicked()
     {
         values.push(String::new());
         changed = true;
@@ -4280,7 +4167,7 @@ fn port_forwards_editor(ui: &mut egui::Ui, forwards: &mut Vec<config::PortForwar
                     egui::DragValue::new(&mut fwd.bind_port).range(1..=65535),
                 )
                 .changed();
-            ui.label(RichText::new("→").size(12.0).color(MUTED()));
+            ui.label(RichText::new("→").size(FONT_BASE).color(MUTED()));
             changed |= ui
                 .add_sized(
                     [120.0, FORM_ROW_H],
@@ -4293,11 +4180,7 @@ fn port_forwards_editor(ui: &mut egui::Ui, forwards: &mut Vec<config::PortForwar
                     egui::DragValue::new(&mut fwd.dst_port).range(1..=65535),
                 )
                 .changed();
-            if ui
-                .add_sized([28.0, FORM_ROW_H], egui::Button::new("−"))
-                .on_hover_text("移除此条转发")
-                .clicked()
-            {
+            if kit::icon_button(ui, icons::Icon::Minus, "移除此条转发", true).clicked() {
                 remove = Some(i);
             }
         });
@@ -4306,12 +4189,14 @@ fn port_forwards_editor(ui: &mut egui::Ui, forwards: &mut Vec<config::PortForwar
         forwards.remove(i);
         changed = true;
     }
-    if ui
-        .add_sized(
-            [88.0, 24.0],
-            egui::Button::new(RichText::new("+ 添加转发").size(11.0)),
-        )
-        .clicked()
+    if kit::button(
+        ui,
+        kit::Btn::new("添加转发")
+            .icon(icons::Icon::Plus)
+            .width(88.0)
+            .height(theme::CONTROL_H_SM),
+    )
+    .clicked()
     {
         forwards.push(config::PortForward::default());
         changed = true;
@@ -4430,7 +4315,7 @@ impl eframe::App for App {
         };
 
         let screen = ui.max_rect();
-        let sw = 196.0;
+        let sw = 184.0;
         {
             let bg = ui.painter();
             bg.rect_filled(screen, CornerRadius::ZERO, BG());
@@ -4478,6 +4363,14 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.dialogs(&ctx);
 
+        if self
+            .active_instance()
+            .map(|i| matches!(i.observed.as_str(), "starting" | "stopping"))
+            .unwrap_or(false)
+        {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+
         if let Some((message, at, ok)) = self.toast.clone() {
             let now = ui.input(|i| i.time);
             if now - at > 3.2 {
@@ -4487,14 +4380,14 @@ impl eframe::App for App {
                     egui::Order::Foreground,
                     egui::Id::new("toast"),
                 ));
-                let text_w = text_w(&message, 12.0) + 32.0;
+                let text_w = text_w(&message, FONT_BASE) + 32.0;
                 let rect = Rect::from_center_size(
                     Pos2::new(screen.center().x, screen.bottom() - 34.0),
                     Vec2::new(text_w.min(screen.width() - 40.0), 34.0),
                 );
                 p.rect_filled(rect, CornerRadius::same(8), CARD_HI());
                 p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, if ok { OK().gamma_multiply(0.6) } else { ERR().gamma_multiply(0.7) }), StrokeKind::Inside);
-                txt(&p, rect.center(), Align2::CENTER_CENTER, truncate(&message, 60), 12.0, if ok { TEXT() } else { ERR() });
+                txt(&p, rect.center(), Align2::CENTER_CENTER, truncate(&message, 60), FONT_BASE, if ok { TEXT() } else { ERR() });
             }
         }
     }
