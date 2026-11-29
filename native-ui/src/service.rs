@@ -8,6 +8,7 @@ use eframe::egui;
 use serde_json::{json, Value};
 
 const PIPE: &str = r"\\.\pipe\EasyTierService";
+const SERVICE_NAME: &str = "EasyTierService";
 
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -18,6 +19,20 @@ fn request_id() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("native-{t}-{n}")
+}
+
+/// Identifies this GUI process to the service. The service uses it to keep
+/// the shared instance running when another (older) GUI quits and asks for
+/// shutdown. Older services ignore the extra field.
+fn client_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let t = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("native-ui-{}-{t}", std::process::id())
+    })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -152,10 +167,15 @@ pub enum Action {
     SetVisible(bool),
     SetActive(String),
     Refresh,
+    StartService,
     SetRunning {
         id: String,
         start: bool,
         payload: Option<Value>,
+    },
+    Restart {
+        id: String,
+        payload: Value,
     },
     Sync {
         payload: Value,
@@ -200,6 +220,7 @@ struct LoopState {
     kernel_task: Option<String>,
     kernel_misses: u32,
     last_service: Option<Instant>,
+    last_heal: Option<Instant>,
     last_node: Option<Instant>,
     last_peers: Option<Instant>,
     last_routes: Option<Instant>,
@@ -219,6 +240,7 @@ impl LoopState {
             kernel_task: None,
             kernel_misses: 0,
             last_service: None,
+            last_heal: None,
             last_node: None,
             last_peers: None,
             last_routes: None,
@@ -330,6 +352,14 @@ fn run(ctx: egui::Context, action_rx: Receiver<Action>, event_tx: Sender<Event>)
             }
         }
 
+        // Slow heartbeat while hidden/minimized to the tray: it tells a shared
+        // service that this client is still alive, so another GUI quitting
+        // cannot shut the service down underneath running networks.
+        if !st.visible && LoopState::due(&st.last_service, Duration::from_secs(5)) {
+            st.last_service = Some(Instant::now());
+            let _ = pipe_request("service_status", &json!({}));
+        }
+
         if st.visible || wake {
             ctx.request_repaint();
         }
@@ -365,8 +395,53 @@ fn apply_action(
             }
         }
         Action::Refresh => st.reset(),
+        Action::StartService => {
+            let result = match ensure_service(true) {
+                Ok(message) => {
+                    st.last_heal = None;
+                    st.last_service = None;
+                    st.reset();
+                    ActionResult {
+                        label: "后台服务".to_owned(),
+                        ok: true,
+                        message,
+                    }
+                }
+                Err(message) => ActionResult {
+                    label: "后台服务".to_owned(),
+                    ok: false,
+                    message,
+                },
+            };
+            let _ = event_tx.send(Event::Action(result));
+        }
         Action::SetRunning { id, start, payload } => {
             handle_set_running(event_tx, st, &id, start, payload)
+        }
+        Action::Restart { id, payload } => {
+            let mut result = ActionResult {
+                label: "重启网络".to_owned(),
+                ok: false,
+                message: String::new(),
+            };
+            let outcome = pipe_request("sync_instance", &payload).and_then(|_| {
+                pipe_request("stop_instance", &json!({ "instance_id": &id })).and_then(|_| {
+                    pipe_request("start_instance", &json!({ "instance_id": &id }))
+                })
+            });
+            match outcome {
+                Ok(_) => {
+                    st.last_service = None;
+                    st.last_peers = None;
+                    st.last_node = None;
+                    st.last_routes = None;
+                    st.routes.clear();
+                    result.ok = true;
+                    result.message = "网络已重启".to_owned();
+                }
+                Err(e) => result.message = e,
+            }
+            let _ = event_tx.send(Event::Action(result));
         }
         Action::Sync { payload, label } => {
             let result = match pipe_request("sync_instance", &payload) {
@@ -673,7 +748,29 @@ fn handle_set_running(
 }
 
 fn poll_service(event_tx: &Sender<Event>, st: &mut LoopState) {
-    let status = pipe_request("service_status", &json!({}));
+    let mut status = pipe_request("service_status", &json!({}));
+    if status.is_err() {
+        // The service may have been shut down by another GUI (the older
+        // client asks for shutdown when it quits). Bring it back, rate-limited
+        // so a genuinely broken install does not spawn sc.exe every second.
+        let due = st
+            .last_heal
+            .map(|t| t.elapsed() >= Duration::from_secs(15))
+            .unwrap_or(true);
+        if due {
+            st.last_heal = Some(Instant::now());
+            if scm_state() == ScmState::Stopped && start_service_direct().is_ok() {
+                status = pipe_request("service_status", &json!({}));
+                if status.is_ok() {
+                    let _ = event_tx.send(Event::Action(ActionResult {
+                        label: "后台服务".to_owned(),
+                        ok: true,
+                        message: "后台服务已自动恢复".to_owned(),
+                    }));
+                }
+            }
+        }
+    }
     if let Err(e) = status {
         let _ = event_tx.send(Event::Service(ServiceState {
             running: false,
@@ -710,6 +807,105 @@ fn poll_service(event_tx: &Sender<Event>, st: &mut LoopState) {
     }
 }
 
+fn hidden_command(program: &str, args: &[&str]) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScmState {
+    Running,
+    Stopped,
+    Missing,
+    Unknown,
+}
+
+fn scm_state() -> ScmState {
+    let Ok(out) = hidden_command("sc.exe", &["query", SERVICE_NAME]).output() else {
+        return ScmState::Unknown;
+    };
+    if !out.status.success() {
+        return ScmState::Missing;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+    if text.contains("RUNNING") {
+        ScmState::Running
+    } else if text.contains("STOPPED") {
+        ScmState::Stopped
+    } else {
+        ScmState::Unknown
+    }
+}
+
+fn wait_service_running(timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if scm_state() == ScmState::Running {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("后台服务未能启动，请检查 Windows 服务 EasyTierService".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn start_service_direct() -> Result<(), String> {
+    let out = hidden_command("sc.exe", &["start", SERVICE_NAME])
+        .output()
+        .map_err(|e| format!("无法调用 sc.exe：{e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "启动后台服务失败（sc 退出码 {}）",
+            out.status.code().unwrap_or(-1)
+        ));
+    }
+    wait_service_running(Duration::from_secs(5))
+}
+
+fn start_service_elevated() -> Result<(), String> {
+    let script = "Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden \
+                  -ArgumentList '-NoProfile','-NonInteractive','-Command',\
+                  'Start-Service -Name EasyTierService'";
+    let status = hidden_command(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+    )
+    .status()
+    .map_err(|e| format!("无法调用 PowerShell：{e}"))?;
+    if !status.success() {
+        return Err("管理员授权被取消或服务启动失败".to_owned());
+    }
+    wait_service_running(Duration::from_secs(8))
+}
+
+fn ensure_service(allow_elevation: bool) -> Result<String, String> {
+    match scm_state() {
+        ScmState::Running => return Ok("后台服务已在运行".to_owned()),
+        ScmState::Missing => {
+            return Err("后台服务未安装，请重新安装 EasyTier 或手动注册 EasyTierService".to_owned())
+        }
+        _ => {}
+    }
+    let mut error = match start_service_direct() {
+        Ok(()) => return Ok("后台服务已启动".to_owned()),
+        Err(e) => e,
+    };
+    if allow_elevation {
+        match start_service_elevated() {
+            Ok(()) => return Ok("后台服务已启动".to_owned()),
+            Err(e) => error = format!("{error}；{e}"),
+        }
+    }
+    Err(error)
+}
+
 fn pipe_request(command: &str, payload: &Value) -> Result<Value, String> {
     let mut last = String::new();
     for attempt in 0..3 {
@@ -732,7 +928,13 @@ fn pipe_request_once(command: &str, payload: &Value) -> Result<Value, (bool, Str
         .read(true)
         .write(true)
         .open(PIPE)
-        .map_err(|e| (true, format!("后台服务不可用：{e}")))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                (true, "后台服务未运行：找不到服务管道（服务已停止或未安装）".to_owned())
+            } else {
+                (true, format!("后台服务不可用：{e}"))
+            }
+        })?;
     let mut writer = file
         .try_clone()
         .map_err(|e| (false, format!("连接服务失败：{e}")))?;
@@ -741,6 +943,7 @@ fn pipe_request_once(command: &str, payload: &Value) -> Result<Value, (bool, Str
         "request_id": request_id(),
         "command": command,
         "payload": payload,
+        "client_id": client_id(),
     });
     let mut line = serde_json::to_vec(&request)
         .map_err(|e| (false, format!("请求序列化失败：{e}")))?;

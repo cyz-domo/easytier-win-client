@@ -18,6 +18,9 @@ pub struct Request {
     pub command: String,
     #[serde(default)]
     pub payload: Value,
+    /// Optional GUI identity. Clients that predate this field simply omit it.
+    #[serde(default)]
+    pub client_id: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Response {

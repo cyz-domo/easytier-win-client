@@ -1097,6 +1097,40 @@ impl App {
         });
     }
 
+    fn restart_network(&mut self, ctx: &egui::Context) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.ensure_config();
+        let Some(inst) = self.active_instance().cloned() else {
+            self.toast(ctx, "没有可操作的网络实例", false);
+            return;
+        };
+        if !inst.running() {
+            self.toggle_running(ctx);
+            return;
+        }
+        if let Err(e) = self.validate_all() {
+            self.toast(ctx, format!("请先修正配置：{e}"), false);
+            self.tab = Tab::Config;
+            return;
+        }
+        let toml_text = match self.serialize_config(&inst) {
+            Ok(text) => text,
+            Err(e) => {
+                self.toast(ctx, e, false);
+                return;
+            }
+        };
+        let payload = self.build_payload(&inst, toml_text.clone(), "running");
+        self.mark_saved(&toml_text);
+        self.busy = Some("重启中…");
+        let _ = self.actions.send(service::Action::Restart {
+            id: inst.id,
+            payload,
+        });
+    }
+
     fn save_config(&mut self, ctx: &egui::Context) {
         if self.busy.is_some() {
             return;
@@ -2086,6 +2120,56 @@ impl App {
             self.toggle_running(&ctx);
         }
 
+        if running {
+            let restart = Rect::from_min_size(
+                Pos2::new(button.left() - 34.0, button.top()),
+                Vec2::new(28.0, 28.0),
+            );
+            let rresp = ui.interact(
+                restart,
+                egui::Id::new("run-restart"),
+                if enabled { Sense::click() } else { Sense::hover() },
+            );
+            let hovered = rresp.hovered() && enabled;
+            p.rect_filled(
+                restart,
+                CornerRadius::same(8),
+                if hovered { CARD_HI() } else { CARD() },
+            );
+            p.rect_stroke(
+                restart,
+                CornerRadius::same(8),
+                Stroke::new(1.0, BORDER()),
+                StrokeKind::Inside,
+            );
+            let col = if hovered { ACCENT() } else { MUTED() };
+            let c = restart.center();
+            let rad = 5.5;
+            let start = -std::f32::consts::FRAC_PI_2 + 0.45;
+            let sweep = std::f32::consts::TAU * 0.74;
+            let mut pts = Vec::new();
+            for k in 0..=20 {
+                let a = start + sweep * k as f32 / 20.0;
+                pts.push(Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin()));
+            }
+            let end = *pts.last().unwrap();
+            p.add(Shape::line(pts, Stroke::new(1.4, col)));
+            let a = start + sweep;
+            let dir = Vec2::new(-a.sin(), a.cos());
+            let perp = Vec2::new(-dir.y, dir.x) * 2.0;
+            p.add(Shape::convex_polygon(
+                vec![end + dir * 3.6, end + perp, end - perp],
+                col,
+                Stroke::NONE,
+            ));
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if rresp.on_hover_text("重启网络").clicked() && enabled {
+                self.restart_network(&ctx);
+            }
+        }
+
         p.line_segment([Pos2::new(rect.left(), rect.bottom() - 0.5), Pos2::new(rect.right(), rect.bottom() - 0.5)], Stroke::new(1.0, BORDER()));
     }
 
@@ -2106,8 +2190,8 @@ impl App {
             }
             if resp.clicked() {
                 if !self.service_running {
-                    let _ = self.actions.send(service::Action::Refresh);
-                    self.toast(&ctx, "正在重试连接后台服务…", true);
+                    let _ = self.actions.send(service::Action::StartService);
+                    self.toast(&ctx, "正在启动后台服务…", true);
                 } else {
                     self.toggle_running(&ctx);
                 }
@@ -2186,7 +2270,7 @@ impl App {
         let p = ui.painter().clone();
 
         if let Some(err) = self.service_error.clone() {
-            self.empty_state(ui, &p, "后台服务不可用", &err, Some("重试连接"));
+            self.empty_state(ui, &p, "后台服务不可用", &err, Some("启动后台服务"));
             return;
         }
         if self.active_instance().is_none() {
@@ -2668,9 +2752,14 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("重试连接").clicked() {
-                    let _ = self.actions.send(service::Action::Refresh);
-                    self.toast(&ctx, "正在重新连接后台服务…", true);
+                if self.service_running {
+                    if ui.button("刷新状态").clicked() {
+                        let _ = self.actions.send(service::Action::Refresh);
+                        self.toast(&ctx, "正在刷新后台服务状态…", true);
+                    }
+                } else if ui.button("启动后台服务").clicked() {
+                    let _ = self.actions.send(service::Action::StartService);
+                    self.toast(&ctx, "正在启动后台服务…", true);
                 }
                 ui.label(RichText::new(format!("{} 个网络实例", self.instances.len())).size(10.5).color(MUTED()));
                 if let Some(err) = self.service_error.clone() {

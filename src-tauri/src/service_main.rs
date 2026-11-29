@@ -585,6 +585,35 @@ mod windows_service {
         }
     }
 
+    const CLIENT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+    const CLIENT_ACTIVE: std::time::Duration = std::time::Duration::from_secs(12);
+    static CLIENT_HEARTBEATS: std::sync::OnceLock<
+        Mutex<HashMap<String, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+
+    fn note_client(client_id: &str) {
+        if client_id.is_empty() {
+            return;
+        }
+        let map = CLIENT_HEARTBEATS.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut map = map.lock().unwrap();
+        let now = std::time::Instant::now();
+        map.retain(|_, seen| now.duration_since(*seen) <= CLIENT_TTL);
+        map.insert(client_id.to_owned(), now);
+    }
+
+    /// True when some GUI other than the requester has talked to us recently.
+    /// Used so one client's quit does not tear down the service under another.
+    fn other_client_active(requester: &str) -> bool {
+        let Some(map) = CLIENT_HEARTBEATS.get() else {
+            return false;
+        };
+        let map = map.lock().unwrap();
+        let now = std::time::Instant::now();
+        map.iter()
+            .any(|(id, seen)| id != requester && now.duration_since(*seen) <= CLIENT_ACTIVE)
+    }
+
     fn handle(
         req: ipc::Request,
         state: &Arc<Mutex<config_store::ServiceState>>,
@@ -598,6 +627,7 @@ mod windows_service {
         if req.protocol_version != ipc::PROTOCOL_VERSION {
             return ipc::error(&req, "invalid_request", "unsupported protocol version");
         }
+        note_client(&req.client_id);
         let ipc_start = std::time::Instant::now();
         let result = dispatch(&req, state, runtime, tasks, update_lock, stopped_opt, logger);
         let elapsed = ipc_start.elapsed();
@@ -786,6 +816,17 @@ mod windows_service {
             // whole stack goes away with the client. The GUI auto-starts the
             // service again on next launch.
             "shutdown_service" => {
+                if other_client_active(&req.client_id) {
+                    service_log(
+                        logger,
+                        "INFO",
+                        "shutdown_service ignored: another GUI client is active",
+                    );
+                    return Ok(serde_json::json!({
+                        "shutdown": false,
+                        "reason": "another client is active",
+                    }));
+                }
                 for c in s.instances.iter_mut() {
                     if c.desired_state == DesiredState::Running
                         || runtime.lock().unwrap().instance_running(&c.id)

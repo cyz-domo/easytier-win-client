@@ -1168,11 +1168,16 @@ fn quit_and_stop_networks(app: &tauri::AppHandle) {
         .stderr(Stdio::null())
         .status();
 
-    // 4. Send shutdown_service to service with short timeout
+    // 4. Send shutdown_service to service with short timeout. The service may
+    // refuse when another GUI client is still connected; in that case keep the
+    // shared core processes alive too.
     #[cfg(windows)]
     {
         use std::io::{BufRead as _, Write as _};
-        let _ = std::thread::spawn(|| {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let refused = std::sync::Arc::new(AtomicBool::new(false));
+        let refused_writer = refused.clone();
+        let _ = std::thread::spawn(move || {
             let request = serde_json::json!({
                 "protocol_version": ipc::PROTOCOL_VERSION,
                 "request_id": uuid::Uuid::new_v4().to_string(),
@@ -1184,17 +1189,31 @@ fn quit_and_stop_networks(app: &tauri::AppHandle) {
                     let _ = pipe.write_all(&bytes).and_then(|_| pipe.write_all(b"\n"));
                     let mut line = Vec::new();
                     let _ = BufReader::new(pipe).read_until(b'\n', &mut line);
+                    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line) {
+                        if value
+                            .get("data")
+                            .and_then(|d| d.get("shutdown"))
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(false)
+                        {
+                            refused_writer.store(true, Ordering::Relaxed);
+                        }
+                    }
                 }
             }
         }).join();
 
-        // 5. Terminate any easytier-core.exe belonging to this installation
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/IM", "easytier-core.exe"])
-            .creation_flags(0x08000000)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // 5. Terminate any easytier-core.exe belonging to this installation.
+        // Skipped when the service refused shutdown because another GUI is
+        // active: those cores are shared with it.
+        if !refused.load(Ordering::Relaxed) {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/IM", "easytier-core.exe"])
+                .creation_flags(0x08000000)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
 
         // 6. Explicitly terminate any child processes (including WebView2 renderers & GPU processes)
         unsafe {
