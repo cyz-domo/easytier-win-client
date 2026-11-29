@@ -4288,6 +4288,7 @@ impl eframe::App for App {
         {
             if tray::take_quit() {
                 self.quitting = true;
+                let _ = service::shutdown(Duration::from_millis(1500));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             if tray::take_show() && !self.quitting {

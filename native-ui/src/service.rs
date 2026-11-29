@@ -11,6 +11,7 @@ const PIPE: &str = r"\\.\pipe\EasyTierService";
 const SERVICE_NAME: &str = "EasyTierService";
 
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn request_id() -> String {
     let n = REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -208,6 +209,30 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Action>, Receiver<Event>) {
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || run(ctx, action_rx, event_tx));
     (action_tx, event_rx)
+}
+
+/// Ask the service to stop every instance and exit. The service refuses when
+/// another GUI client is still connected, so shared networks keep running.
+/// Waits at most `timeout`; the request is already on the pipe when we leave.
+pub fn shutdown(timeout: Duration) -> Result<(), String> {
+    QUITTING.store(true, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = pipe_request("shutdown_service", &json!({})).and_then(|data| {
+            if data.get("shutdown").and_then(Value::as_bool) == Some(false) {
+                Err("另一个客户端仍在运行，后台服务保持运行".to_owned())
+            } else {
+                Ok(())
+            }
+        });
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        // The service can exit before its reply reaches us; pipe_request has
+        // already written the request, so treat the timeout as indeterminate.
+        Err(_) => Ok(()),
+    }
 }
 
 struct LoopState {
@@ -749,7 +774,7 @@ fn handle_set_running(
 
 fn poll_service(event_tx: &Sender<Event>, st: &mut LoopState) {
     let mut status = pipe_request("service_status", &json!({}));
-    if status.is_err() {
+    if status.is_err() && !QUITTING.load(Ordering::Relaxed) {
         // The service may have been shut down by another GUI (the older
         // client asks for shutdown when it quits). Bring it back, rate-limited
         // so a genuinely broken install does not spawn sc.exe every second.
