@@ -1,11 +1,6 @@
 name: Native UI (spike)
 
 on:
-  push:
-    branches: [feat/native-ui]
-    paths:
-      - 'native-ui/**'
-      - '.github/workflows/native-ui.yml'
   workflow_dispatch:
 
 jobs:
@@ -22,6 +17,9 @@ jobs:
         with:
           workspaces: native-ui
           key: native-ui-spike
+
+      - name: Check
+        run: cargo check --manifest-path native-ui/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
 
       - name: Build
         run: cargo build --release --manifest-path native-ui/Cargo.toml --target x86_64-pc-windows-msvc
