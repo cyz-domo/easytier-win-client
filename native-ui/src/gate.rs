@@ -41,6 +41,18 @@ extern "system" {
     ) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
+    fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+}
+
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+
+/// The tray helper never starts winit, so nothing else declares DPI awareness
+/// for the process; without this, Windows bitmap-stretches its native menu on
+/// scaled displays (e.g. 125%) and the text looks blurry.
+pub fn enable_dpi_awareness() {
+    let _ = unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    };
 }
 
 #[link(name = "kernel32")]

@@ -5277,6 +5277,7 @@ fn windows_main() -> eframe::Result<()> {
         .iter()
         .any(|arg| matches!(arg.as_str(), "--tray" | "--minimized" | "--silent"));
     if helper {
+        gate::enable_dpi_awareness();
         let open_ui = args.iter().any(|arg| arg == "--show");
         tray::run_helper(open_ui);
         return Ok(());
