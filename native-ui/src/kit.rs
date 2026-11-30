@@ -184,27 +184,52 @@ fn paint_button(ui: &Ui, rect: Rect, b: &Btn<'_>, resp: &Response) {
         rect
     };
     let p = ui.painter();
+    let is_solid = matches!(b.kind, BtnKind::Primary | BtnKind::DangerSolid) && b.enabled;
+    if is_solid && !pressed {
+        p.rect_filled(
+            body.translate(Vec2::new(0.0, 2.0)),
+            radius,
+            l.fill.unwrap_or(Color32::TRANSPARENT).gamma_multiply(0.28),
+        );
+    }
     if let Some(fill) = l.fill {
         p.rect_filled(body, radius, fill);
+    }
+    if is_solid {
+        let inset = theme::RADIUS as f32 * 0.8;
+        if body.width() > inset * 2.0 {
+            p.line_segment(
+                [
+                    Pos2::new(body.left() + inset, body.top() + 1.0),
+                    Pos2::new(body.right() - inset, body.top() + 1.0),
+                ],
+                Stroke::new(1.0, Color32::from_white_alpha(48)),
+            );
+        }
     }
     if let Some(col) = l.stroke {
         p.rect_stroke(body, radius, Stroke::new(1.0, col), StrokeKind::Inside);
     }
+    let font = if is_solid {
+        theme::bold_font(theme::FONT_BASE)
+    } else {
+        FontId::proportional(theme::FONT_BASE)
+    };
     let label = b.label;
     match b.icon {
         Some(icon) => {
-            let content = 16.0 + 6.0 + theme::text_w(label, theme::FONT_BASE);
+            let content = 15.0 + 6.0 + theme::text_w(label, theme::FONT_BASE);
             let x = body.center().x - content / 2.0;
             let ir = Rect::from_min_size(
-                Pos2::new(x, body.center().y - 8.0),
-                Vec2::splat(16.0),
+                Pos2::new(x, body.center().y - 7.5),
+                Vec2::splat(15.0),
             );
             icons::draw(p, icon, ir, l.fg);
             p.text(
                 Pos2::new(ir.right() + 6.0, body.center().y),
                 Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(theme::FONT_BASE),
+                font,
                 l.fg,
             );
         }
@@ -213,7 +238,7 @@ fn paint_button(ui: &Ui, rect: Rect, b: &Btn<'_>, resp: &Response) {
                 body.center(),
                 Align2::CENTER_CENTER,
                 label,
-                FontId::proportional(theme::FONT_BASE),
+                font,
                 l.fg,
             );
         }
@@ -309,6 +334,7 @@ pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
         });
 }
 
+#[allow(dead_code)]
 pub fn tab_bar_width(labels: &[&str]) -> f32 {
     labels
         .iter()
@@ -318,6 +344,16 @@ pub fn tab_bar_width(labels: &[&str]) -> f32 {
         + 8.0
 }
 
+pub fn tab_bar_icons_width(items: &[(Icon, &str)]) -> f32 {
+    items
+        .iter()
+        .map(|(_, label)| 14.0 + 5.0 + theme::text_w(label, theme::FONT_SM) + 20.0)
+        .sum::<f32>()
+        + 2.0 * (items.len().saturating_sub(1) as f32)
+        + 8.0
+}
+
+#[allow(dead_code)]
 pub fn tab_bar_at(
     ui: &mut Ui,
     rect: Rect,
@@ -326,7 +362,12 @@ pub fn tab_bar_at(
     selected: usize,
 ) -> Option<usize> {
     let p = ui.painter().clone();
-    p.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::CARD());
+    let track_fill = if theme::is_light() {
+        theme::CARD_HI()
+    } else {
+        theme::INPUT()
+    };
+    p.rect_filled(rect, CornerRadius::same(theme::RADIUS), track_fill);
     p.rect_stroke(
         rect,
         CornerRadius::same(theme::RADIUS),
@@ -339,6 +380,25 @@ pub fn tab_bar_at(
         return None;
     }
     let seg_w = (rect.width() - 8.0 - gap * (n - 1) as f32) / n as f32;
+    let target_x = rect.left() + 4.0 + selected.min(n - 1) as f32 * (seg_w + gap);
+    let anim_x = ui.ctx().animate_value_with_time(Id::new((id, "pill-x")), target_x, 0.16);
+    let active_pill = Rect::from_min_size(
+        Pos2::new(anim_x, rect.top() + 3.0),
+        Vec2::new(seg_w, rect.height() - 6.0),
+    );
+    let pill_fill = if theme::is_light() {
+        theme::CARD()
+    } else {
+        theme::CARD_HI()
+    };
+    p.rect_filled(active_pill, CornerRadius::same(theme::RADIUS_SM), pill_fill);
+    p.rect_stroke(
+        active_pill,
+        CornerRadius::same(theme::RADIUS_SM),
+        Stroke::new(1.0, theme::BORDER()),
+        StrokeKind::Inside,
+    );
+
     let mut chosen = None;
     let mut x = rect.left() + 4.0;
     for (i, label) in labels.iter().enumerate() {
@@ -351,16 +411,18 @@ pub fn tab_bar_at(
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let active = i == selected;
-        if active {
-            p.rect_filled(seg, CornerRadius::same(theme::RADIUS_SM), theme::CARD_HI());
-        } else if resp.hovered() {
-            p.rect_filled(seg, CornerRadius::same(theme::RADIUS_SM), theme::tint(8));
+        if !active && resp.hovered() {
+            p.rect_filled(seg, CornerRadius::same(theme::RADIUS_SM), theme::tint(10));
         }
         p.text(
             seg.center(),
             Align2::CENTER_CENTER,
             *label,
-            FontId::proportional(theme::FONT_BASE),
+            if active {
+                theme::bold_font(theme::FONT_BASE)
+            } else {
+                FontId::proportional(theme::FONT_BASE)
+            },
             if active { theme::TEXT() } else { theme::MUTED() },
         );
         if resp.clicked() {
@@ -371,35 +433,141 @@ pub fn tab_bar_at(
     chosen
 }
 
+pub fn tab_bar_icons_at(
+    ui: &mut Ui,
+    rect: Rect,
+    id: &str,
+    items: &[(Icon, &str)],
+    selected: usize,
+) -> Option<usize> {
+    let p = ui.painter().clone();
+    let track_fill = if theme::is_light() {
+        theme::CARD_HI()
+    } else {
+        theme::INPUT()
+    };
+    p.rect_filled(rect, CornerRadius::same(theme::RADIUS), track_fill);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS),
+        Stroke::new(1.0, theme::BORDER()),
+        StrokeKind::Inside,
+    );
+    let n = items.len();
+    let gap = 2.0;
+    if n == 0 {
+        return None;
+    }
+    let seg_w = (rect.width() - 8.0 - gap * (n - 1) as f32) / n as f32;
+    let target_x = rect.left() + 4.0 + selected.min(n - 1) as f32 * (seg_w + gap);
+    let anim_x = ui.ctx().animate_value_with_time(Id::new((id, "pill-x")), target_x, 0.16);
+    let active_pill = Rect::from_min_size(
+        Pos2::new(anim_x, rect.top() + 3.0),
+        Vec2::new(seg_w, rect.height() - 6.0),
+    );
+    let pill_fill = if theme::is_light() {
+        theme::CARD()
+    } else {
+        theme::CARD_HI()
+    };
+    p.rect_filled(
+        active_pill.translate(Vec2::new(0.0, 1.0)),
+        CornerRadius::same(theme::RADIUS_SM),
+        Color32::from_black_alpha(if theme::is_light() { 14 } else { 28 }),
+    );
+    p.rect_filled(active_pill, CornerRadius::same(theme::RADIUS_SM), pill_fill);
+    p.rect_stroke(
+        active_pill,
+        CornerRadius::same(theme::RADIUS_SM),
+        Stroke::new(1.0, theme::BORDER()),
+        StrokeKind::Inside,
+    );
+
+    let mut chosen = None;
+    let mut x = rect.left() + 4.0;
+    for (i, (icon, label)) in items.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            Pos2::new(x, rect.top() + 3.0),
+            Vec2::new(seg_w, rect.height() - 6.0),
+        );
+        let resp = ui.interact(seg, Id::new((id, i)), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let active = i == selected;
+        if !active && resp.hovered() {
+            p.rect_filled(seg, CornerRadius::same(theme::RADIUS_SM), theme::tint(10));
+        }
+        let fg = if active { theme::TEXT() } else { theme::MUTED() };
+        let icon_fg = if active { theme::ACCENT() } else { theme::MUTED() };
+        let content_w = 13.0 + 5.0 + theme::text_w(label, theme::FONT_SM);
+        let start_x = seg.center().x - content_w / 2.0;
+        let ir = Rect::from_min_size(
+            Pos2::new(start_x, seg.center().y - 6.5),
+            Vec2::splat(13.0),
+        );
+        icons::draw(&p, *icon, ir, icon_fg);
+        p.text(
+            Pos2::new(ir.right() + 5.0, seg.center().y),
+            Align2::LEFT_CENTER,
+            *label,
+            if active {
+                theme::bold_font(theme::FONT_SM)
+            } else {
+                FontId::proportional(theme::FONT_SM)
+            },
+            fg,
+        );
+        if resp.clicked() {
+            chosen = Some(i);
+        }
+        x += seg_w + gap;
+    }
+    chosen
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
 pub fn switch(ui: &mut Ui, on: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(42.0, 22.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.14);
     let p = ui.painter();
     let radius = CornerRadius::same(11);
-    p.rect_filled(
-        rect,
-        radius,
-        if on {
-            theme::OK().gamma_multiply(0.85)
-        } else {
-            theme::CARD_HI()
-        },
-    );
+    let off_col = if theme::is_light() {
+        theme::BORDER()
+    } else {
+        theme::CARD_HI()
+    };
+    let track_col = lerp_color(off_col, theme::OK(), t);
+    p.rect_filled(rect, radius, track_col);
     if resp.hovered() {
         p.rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0, theme::tint(30)),
+            Stroke::new(1.0, theme::tint(35)),
             StrokeKind::Inside,
         );
     }
-    let knob_x = if on {
-        rect.right() - 11.0
-    } else {
-        rect.left() + 11.0
-    };
+    let left_x = rect.left() + 11.0;
+    let right_x = rect.right() - 11.0;
+    let knob_x = left_x + (right_x - left_x) * t;
+    p.circle_filled(
+        Pos2::new(knob_x, rect.center().y + 1.0),
+        8.2,
+        Color32::from_black_alpha(38),
+    );
     p.circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, Color32::WHITE);
     if resp.has_focus() {
         p.rect_stroke(
@@ -479,9 +647,21 @@ pub fn status_color(observed: &str) -> Color32 {
 
 pub fn status_dot(p: &egui::Painter, center: Pos2, radius: f32, observed: &str, time: f64) {
     let mut color = status_color(observed);
-    if matches!(observed, "starting" | "stopping") {
-        let wave = (time * 3.2).sin() * 0.5 + 0.5;
-        color = color.gamma_multiply(0.5 + 0.5 * wave as f32);
+    let mut halo_mul = match observed {
+        "running" => 0.22,
+        "failed" => 0.24,
+        "starting" | "stopping" => {
+            let wave = (time * 3.2).sin() * 0.5 + 0.5;
+            color = color.gamma_multiply(0.55 + 0.45 * wave as f32);
+            0.15 + 0.22 * wave as f32
+        }
+        _ => 0.0,
+    };
+    if halo_mul > 0.0 {
+        if theme::is_light() {
+            halo_mul *= 0.85;
+        }
+        p.circle_filled(center, radius * 2.1, color.gamma_multiply(halo_mul));
     }
     p.circle_filled(center, radius, color);
 }

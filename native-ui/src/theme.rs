@@ -63,67 +63,67 @@ struct Palette {
 }
 
 const DARK: Palette = Palette {
-    bg: Color32::from_rgb(0x17, 0x19, 0x1D),
-    sidebar: Color32::from_rgb(0x1E, 0x21, 0x26),
-    card: Color32::from_rgb(0x23, 0x26, 0x2C),
-    card_hi: Color32::from_rgb(0x2B, 0x2F, 0x36),
-    input: Color32::from_rgb(0x1A, 0x1D, 0x22),
-    border: Color32::from_rgb(0x32, 0x37, 0x40),
-    text: Color32::from_rgb(0xE8, 0xEA, 0xEE),
-    muted: Color32::from_rgb(0x8B, 0x92, 0x9E),
-    dim: Color32::from_rgb(0x6F, 0x77, 0x83),
-    ok: Color32::from_rgb(0x5A, 0xC8, 0x7E),
-    rx: Color32::from_rgb(0x5B, 0x9B, 0xFF),
-    tx: Color32::from_rgb(0x5A, 0xC8, 0x7E),
-    warn: Color32::from_rgb(0xE0, 0xA4, 0x58),
-    err: Color32::from_rgb(0xE0, 0x6C, 0x75),
-    accent: Color32::from_rgb(0x4C, 0x8D, 0xFF),
-    line_soft: Color32::from_rgb(0x26, 0x2A, 0x30),
-    hover_weak: Color32::from_rgb(0x33, 0x38, 0x40),
-    hover_stroke: Color32::from_rgb(0x44, 0x4B, 0x57),
-    active_weak: Color32::from_rgb(0x3A, 0x40, 0x49),
-    selection: Color32::from_rgb(0x2C, 0x4A, 0x7A),
-    modal_rgb: (0x24, 0x28, 0x2F),
+    bg: Color32::from_rgb(0x0F, 0x11, 0x17),
+    sidebar: Color32::from_rgb(0x14, 0x17, 0x1F),
+    card: Color32::from_rgb(0x1A, 0x1E, 0x28),
+    card_hi: Color32::from_rgb(0x23, 0x29, 0x37),
+    input: Color32::from_rgb(0x12, 0x15, 0x1D),
+    border: Color32::from_rgb(0x28, 0x2F, 0x3F),
+    text: Color32::from_rgb(0xF1, 0xF5, 0xF9),
+    muted: Color32::from_rgb(0x94, 0xA3, 0xB8),
+    dim: Color32::from_rgb(0x64, 0x74, 0x8B),
+    ok: Color32::from_rgb(0x22, 0xC5, 0x5E),
+    rx: Color32::from_rgb(0x38, 0xBD, 0xF8),
+    tx: Color32::from_rgb(0x34, 0xD3, 0x99),
+    warn: Color32::from_rgb(0xF5, 0x9E, 0x0B),
+    err: Color32::from_rgb(0xF4, 0x3F, 0x5E),
+    accent: Color32::from_rgb(0x3B, 0x82, 0xF6),
+    line_soft: Color32::from_rgb(0x20, 0x25, 0x32),
+    hover_weak: Color32::from_rgb(0x25, 0x2C, 0x3B),
+    hover_stroke: Color32::from_rgb(0x3B, 0x46, 0x5E),
+    active_weak: Color32::from_rgb(0x2C, 0x34, 0x46),
+    selection: Color32::from_rgb(0x1E, 0x3A, 0x6E),
+    modal_rgb: (0x1B, 0x20, 0x2B),
 };
 
 const LIGHT: Palette = Palette {
-    bg: Color32::from_rgb(0xF3, 0xF2, 0xEB),
-    sidebar: Color32::from_rgb(0xEB, 0xE9, 0xE1),
-    card: Color32::from_rgb(0xFC, 0xFB, 0xF6),
-    card_hi: Color32::from_rgb(0xF0, 0xEE, 0xE6),
+    bg: Color32::from_rgb(0xF4, 0xF6, 0xF9),
+    sidebar: Color32::from_rgb(0xEC, 0xF0, 0xF5),
+    card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    card_hi: Color32::from_rgb(0xF1, 0xF5, 0xF9),
     input: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-    border: Color32::from_rgb(0xD8, 0xD5, 0xCA),
-    text: Color32::from_rgb(0x1C, 0x1B, 0x18),
-    muted: Color32::from_rgb(0x67, 0x65, 0x5E),
-    dim: Color32::from_rgb(0x8B, 0x88, 0x7C),
-    ok: Color32::from_rgb(0x3E, 0x7A, 0x4C),
-    rx: Color32::from_rgb(0x2C, 0x6B, 0xB0),
-    tx: Color32::from_rgb(0x3E, 0x7A, 0x4C),
-    warn: Color32::from_rgb(0xA3, 0x61, 0x0D),
-    err: Color32::from_rgb(0xB2, 0x3A, 0x34),
-    accent: Color32::from_rgb(0x2C, 0x6B, 0xB0),
-    line_soft: Color32::from_rgb(0xE4, 0xE1, 0xD6),
-    hover_weak: Color32::from_rgb(0xE9, 0xE6, 0xDC),
-    hover_stroke: Color32::from_rgb(0xC9, 0xC6, 0xBA),
-    active_weak: Color32::from_rgb(0xE2, 0xDF, 0xD5),
-    selection: Color32::from_rgb(0xCD, 0xDC, 0xF0),
-    modal_rgb: (0xFC, 0xFB, 0xF6),
+    border: Color32::from_rgb(0xE2, 0xE8, 0xF0),
+    text: Color32::from_rgb(0x0F, 0x17, 0x2A),
+    muted: Color32::from_rgb(0x47, 0x55, 0x69),
+    dim: Color32::from_rgb(0x94, 0xA3, 0xB8),
+    ok: Color32::from_rgb(0x16, 0xA3, 0x4A),
+    rx: Color32::from_rgb(0x02, 0x84, 0xC7),
+    tx: Color32::from_rgb(0x10, 0xB9, 0x81),
+    warn: Color32::from_rgb(0xD9, 0x77, 0x06),
+    err: Color32::from_rgb(0xE1, 0x1D, 0x48),
+    accent: Color32::from_rgb(0x25, 0x63, 0xEB),
+    line_soft: Color32::from_rgb(0xED, 0xF2, 0xF7),
+    hover_weak: Color32::from_rgb(0xE2, 0xE8, 0xF0),
+    hover_stroke: Color32::from_rgb(0xCB, 0xD5, 0xE1),
+    active_weak: Color32::from_rgb(0xDC, 0xE3, 0xEC),
+    selection: Color32::from_rgb(0xDB, 0xEA, 0xFE),
+    modal_rgb: (0xFF, 0xFF, 0xFF),
 };
 
-pub const FONT_XS: f32 = 10.0;
-pub const FONT_SM: f32 = 11.0;
-pub const FONT_BASE: f32 = 12.0;
-pub const FONT_BODY: f32 = 13.0;
-pub const FONT_LG: f32 = 15.0;
-pub const FONT_XL: f32 = 19.0;
+pub const FONT_XS: f32 = 10.5;
+pub const FONT_SM: f32 = 11.5;
+pub const FONT_BASE: f32 = 12.5;
+pub const FONT_BODY: f32 = 13.5;
+pub const FONT_LG: f32 = 15.5;
+pub const FONT_XL: f32 = 20.0;
 pub const FONT_HERO: f32 = 24.0;
 
-pub const RADIUS_SM: u8 = 6;
-pub const RADIUS: u8 = 8;
-pub const RADIUS_LG: u8 = 12;
+pub const RADIUS_SM: u8 = 7;
+pub const RADIUS: u8 = 10;
+pub const RADIUS_LG: u8 = 14;
 
-pub const CONTROL_H: f32 = 28.0;
-pub const CONTROL_H_SM: f32 = 24.0;
+pub const CONTROL_H: f32 = 30.0;
+pub const CONTROL_H_SM: f32 = 25.0;
 
 pub const GAP_XS: f32 = 4.0;
 pub const GAP_SM: f32 = 8.0;
@@ -170,8 +170,59 @@ pub fn apply(
     LIGHT_MODE.store(light, Ordering::Relaxed);
     ctx.set_style_of(egui::Theme::Dark, dark_style.clone());
     ctx.set_style_of(egui::Theme::Light, light_style.clone());
+    #[cfg(windows)]
+    sync_titlebar_theme(light);
     ctx.request_repaint();
     light
+}
+
+#[cfg(windows)]
+fn sync_titlebar_theme(light: bool) {
+    use std::ffi::c_void;
+
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> *mut c_void;
+    }
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut c_void,
+            attribute: u32,
+            value: *const c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    let title: Vec<u16> = "EasyTier · 原生客户端"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if hwnd.is_null() {
+            return;
+        }
+        let dark_val: i32 = if light { 0 } else { 1 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_val as *const i32 as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let bg = if light { LIGHT.bg } else { DARK.bg };
+        let colorref: u32 =
+            (bg.r() as u32) | ((bg.g() as u32) << 8) | ((bg.b() as u32) << 16);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &colorref as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
 }
 
 #[allow(non_snake_case)]
@@ -312,18 +363,23 @@ fn build_style(light: bool) -> egui::Style {
     w.noninteractive.bg_fill = p.card;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.muted);
+    w.noninteractive.corner_radius = CornerRadius::same(RADIUS_SM);
     w.inactive.bg_fill = p.input;
     w.inactive.weak_bg_fill = p.card_hi;
     w.inactive.bg_stroke = Stroke::new(1.0, p.border);
     w.inactive.fg_stroke = Stroke::new(1.0, p.text);
+    w.inactive.corner_radius = CornerRadius::same(RADIUS_SM);
     w.hovered.bg_fill = p.input;
     w.hovered.weak_bg_fill = p.hover_weak;
     w.hovered.bg_stroke = Stroke::new(1.0, p.hover_stroke);
     w.hovered.fg_stroke = Stroke::new(1.0, p.text);
+    w.hovered.corner_radius = CornerRadius::same(RADIUS_SM);
     w.active.bg_fill = p.input;
     w.active.weak_bg_fill = p.active_weak;
     w.active.fg_stroke = Stroke::new(1.0, p.text);
+    w.active.corner_radius = CornerRadius::same(RADIUS_SM);
     w.open.weak_bg_fill = p.card_hi;
+    w.open.corner_radius = CornerRadius::same(RADIUS_SM);
 
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.button_padding = Vec2::new(10.0, 5.0);
@@ -347,32 +403,78 @@ fn build_style(light: bool) -> egui::Style {
     style
 }
 
-/// Loads a system CJK font so Chinese glyphs render without bundling a font file.
+/// Loads system Latin + CJK fonts (regular and bold) so Chinese and Latin glyphs
+/// share clean modern proportions without bundling font files.
 pub fn install_cjk_font(ctx: &egui::Context) -> bool {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_owned());
+    let font_dir = std::path::Path::new(&windir).join("Fonts");
     let mut fonts = FontDefinitions::default();
     let mut loaded = false;
 
-    for file in ["msyh.ttc", "msyhbd.ttc", "Deng.ttf", "simhei.ttf", "simsun.ttc"] {
-        let path = std::path::Path::new(&windir).join("Fonts").join(file);
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let mut data = FontData::from_owned(bytes);
-        data.index = 0;
-        fonts.font_data.insert("cjk".to_owned(), Arc::new(data));
-        // Keep egui's crisp Latin faces first; YaHei only fills CJK glyphs.
+    let load_font = |fonts: &mut FontDefinitions, key: &str, candidates: &[&str]| -> bool {
+        for file in candidates {
+            let Ok(bytes) = std::fs::read(font_dir.join(file)) else {
+                continue;
+            };
+            let mut data = FontData::from_owned(bytes);
+            data.index = 0;
+            fonts.font_data.insert(key.to_owned(), Arc::new(data));
+            return true;
+        }
+        false
+    };
+
+    let has_latin = load_font(&mut fonts, "ui_latin", &["seguivar.ttf", "segoeui.ttf"]);
+    let has_latin_bold = load_font(&mut fonts, "ui_latin_bold", &["segoeuib.ttf", "seguisb.ttf"]);
+    let has_cjk = load_font(
+        &mut fonts,
+        "cjk",
+        &["msyh.ttc", "Deng.ttf", "simhei.ttf", "simsun.ttc"],
+    );
+    let has_cjk_bold = load_font(&mut fonts, "cjk_bold", &["msyhbd.ttc", "Dengb.ttf"]);
+
+    if has_latin {
+        if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+            list.insert(0, "ui_latin".to_owned());
+        }
+    }
+    if has_cjk {
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             if let Some(list) = fonts.families.get_mut(&family) {
                 list.push("cjk".to_owned());
             }
         }
         loaded = true;
-        break;
     }
+
+    let mut bold_chain = Vec::new();
+    if has_latin_bold {
+        bold_chain.push("ui_latin_bold".to_owned());
+    } else if has_latin {
+        bold_chain.push("ui_latin".to_owned());
+    }
+    if has_cjk_bold {
+        bold_chain.push("cjk_bold".to_owned());
+    } else if has_cjk {
+        bold_chain.push("cjk".to_owned());
+    }
+    if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+        for fallback in prop {
+            if !bold_chain.contains(fallback) {
+                bold_chain.push(fallback.clone());
+            }
+        }
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name(Arc::from("bold")), bold_chain);
 
     ctx.set_fonts(fonts);
     loaded
+}
+
+pub fn bold_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(Arc::from("bold")))
 }
 
 pub fn text_w(s: &str, size: f32) -> f32 {
@@ -399,6 +501,17 @@ pub fn txt(
     p.text(pos, anchor, text, FontId::proportional(size), color);
 }
 
+pub fn txt_bold(
+    p: &Painter,
+    pos: Pos2,
+    anchor: Align2,
+    text: impl ToString,
+    size: f32,
+    color: Color32,
+) {
+    p.text(pos, anchor, text, bold_font(size), color);
+}
+
 pub fn mono(
     p: &Painter,
     pos: Pos2,
@@ -419,17 +532,62 @@ pub fn card_frame() -> egui::Frame {
 }
 
 pub fn card(p: &Painter, r: Rect) {
-    p.rect_filled(r, CornerRadius::same(RADIUS_LG), CARD());
+    let rad = CornerRadius::same(RADIUS_LG);
+    // Subtle layered elevation shadow (clean in light mode, grounding in dark mode).
+    let (a1, a2) = if is_light() { (12, 6) } else { (34, 18) };
+    p.rect_filled(
+        r.translate(Vec2::new(0.0, 2.0)).expand(0.5),
+        rad,
+        Color32::from_black_alpha(a1),
+    );
+    p.rect_filled(
+        r.translate(Vec2::new(0.0, 5.0)).expand(1.5),
+        CornerRadius::same(RADIUS_LG + 1),
+        Color32::from_black_alpha(a2),
+    );
+    p.rect_filled(r, rad, CARD());
+    p.rect_stroke(r, rad, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+    if !is_light() {
+        // Delicate top specular edge in dark mode.
+        let inset = RADIUS_LG as f32;
+        if r.width() > inset * 2.0 {
+            p.line_segment(
+                [
+                    Pos2::new(r.left() + inset, r.top() + 1.0),
+                    Pos2::new(r.right() - inset, r.top() + 1.0),
+                ],
+                Stroke::new(1.0, Color32::from_white_alpha(10)),
+            );
+        }
+    }
+}
+
+/// Elevated card with a soft ambient tint and colored accent border.
+pub fn accent_card(p: &Painter, r: Rect, accent: Color32) {
+    card(p, r);
+    let inner = r.shrink(1.0);
+    let inner_rad = CornerRadius::same(RADIUS_LG.saturating_sub(1));
+    p.rect_filled(
+        inner,
+        inner_rad,
+        accent.gamma_multiply(if is_light() { 0.045 } else { 0.08 }),
+    );
     p.rect_stroke(
         r,
         CornerRadius::same(RADIUS_LG),
-        Stroke::new(1.0, BORDER()),
+        Stroke::new(1.0, accent.gamma_multiply(if is_light() { 0.28 } else { 0.34 })),
         StrokeKind::Inside,
     );
+    // Crisp left accent indicator pill.
+    let bar = Rect::from_min_size(
+        Pos2::new(r.left() + 1.0, r.top() + 16.0),
+        Vec2::new(3.5, (r.height() - 32.0).max(12.0)),
+    );
+    p.rect_filled(bar, CornerRadius::same(2), accent);
 }
 
 pub fn pill(p: &Painter, left: Pos2, h: f32, label: &str, fg: Color32, bg: Color32) -> f32 {
-    let w = text_w(label, FONT_SM) + 16.0;
+    let w = text_w(label, FONT_SM) + 18.0;
     let r = Rect::from_min_size(left, Vec2::new(w, h));
     p.rect_filled(r, CornerRadius::same((h / 2.0) as u8), bg);
     p.text(

@@ -14,6 +14,14 @@ pub enum Icon {
     Copy,
     Close,
     Warning,
+    Activity,
+    Chart,
+    Users,
+    Route,
+    Sliders,
+    Terminal,
+    Gear,
+    Network,
 }
 
 fn at(c: Pos2, s: f32, x: f32, y: f32) -> Pos2 {
@@ -116,6 +124,81 @@ pub fn draw(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             ));
             p.line_segment([at(c, s, 0.0, -2.0), at(c, s, 0.0, 1.5)], stroke);
             p.circle_filled(at(c, s, 0.0, 3.4), 1.1 * s, color);
+        }
+        Icon::Activity => {
+            p.add(Shape::line(
+                vec![
+                    at(c, s, -6.5, 0.0),
+                    at(c, s, -3.5, 0.0),
+                    at(c, s, -1.5, -5.0),
+                    at(c, s, 1.5, 5.0),
+                    at(c, s, 3.5, 0.0),
+                    at(c, s, 6.5, 0.0),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Chart => {
+            p.line_segment([at(c, s, -5.5, 5.0), at(c, s, 5.5, 5.0)], stroke);
+            p.add(Shape::line(
+                vec![
+                    at(c, s, -5.0, 2.0),
+                    at(c, s, -1.5, -2.5),
+                    at(c, s, 1.5, 0.5),
+                    at(c, s, 5.0, -4.5),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Users => {
+            p.circle_stroke(at(c, s, -1.5, -2.5), 2.5 * s, stroke);
+            let body = arc(at(c, s, -1.5, 6.0), s, 4.5, -std::f32::consts::PI * 0.85, std::f32::consts::PI * 0.7, 10);
+            p.add(Shape::line(body, stroke));
+            p.circle_stroke(at(c, s, 4.0, -1.8), 1.8 * s, stroke);
+        }
+        Icon::Route => {
+            p.circle_stroke(at(c, s, -4.0, -3.5), 2.0 * s, stroke);
+            p.circle_stroke(at(c, s, 4.0, 3.5), 2.0 * s, stroke);
+            p.add(Shape::line(
+                vec![
+                    at(c, s, -2.0, -3.5),
+                    at(c, s, 2.0, -3.5),
+                    at(c, s, -2.0, 3.5),
+                    at(c, s, 2.0, 3.5),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Sliders => {
+            p.line_segment([at(c, s, -5.5, -3.2), at(c, s, 5.5, -3.2)], stroke);
+            p.line_segment([at(c, s, -5.5, 3.2), at(c, s, 5.5, 3.2)], stroke);
+            p.circle_filled(at(c, s, -1.8, -3.2), 2.0 * s, color);
+            p.circle_filled(at(c, s, 2.0, 3.2), 2.0 * s, color);
+        }
+        Icon::Terminal => {
+            let r = Rect::from_center_size(c, Vec2::new(12.0 * s, 10.0 * s));
+            p.rect_stroke(r, CornerRadius::same((2.0 * s) as u8), stroke, StrokeKind::Inside);
+            p.add(Shape::line(
+                vec![at(c, s, -3.2, -1.8), at(c, s, -1.0, 0.2), at(c, s, -3.2, 2.2)],
+                stroke,
+            ));
+            p.line_segment([at(c, s, 0.5, 2.2), at(c, s, 3.5, 2.2)], stroke);
+        }
+        Icon::Gear => {
+            p.circle_stroke(c, 2.4 * s, stroke);
+            p.circle_stroke(c, 5.2 * s, Stroke::new(1.3, color.gamma_multiply(0.85)));
+            for k in 0..4 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let dx = a.cos();
+                let dy = a.sin();
+                p.line_segment([at(c, s, dx * 4.8, dy * 4.8), at(c, s, dx * 6.5, dy * 6.5)], stroke);
+                p.line_segment([at(c, s, -dx * 4.8, -dy * 4.8), at(c, s, -dx * 6.5, -dy * 6.5)], stroke);
+            }
+        }
+        Icon::Network => {
+            p.circle_stroke(c, 5.6 * s, stroke);
+            p.line_segment([at(c, s, -5.6, 0.0), at(c, s, 5.6, 0.0)], stroke);
+            p.line_segment([at(c, s, 0.0, -5.6), at(c, s, 0.0, 5.6)], stroke);
         }
     }
 }
