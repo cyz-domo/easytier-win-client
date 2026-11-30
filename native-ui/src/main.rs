@@ -193,12 +193,19 @@ impl PeerCol {
     }
 
     /// Relative column width; the hostname slot holds an avatar plus two lines.
+    /// NAT and version hold long values, so they get the widest slots after
+    /// the hostname; low-information columns are kept narrow.
     fn weight(self) -> f32 {
         match self {
-            PeerCol::Hostname => 2.2,
-            PeerCol::NodeId | PeerCol::Routes | PeerCol::Relay => 1.4,
-            PeerCol::Ipv4 | PeerCol::Nat => 1.3,
-            PeerCol::Cidr => 1.2,
+            PeerCol::Hostname => 2.0,
+            PeerCol::Nat => 1.7,
+            PeerCol::Version => 1.6,
+            PeerCol::Ipv4 => 1.25,
+            PeerCol::Cidr => 1.15,
+            PeerCol::NodeId | PeerCol::Relay | PeerCol::Routes => 1.3,
+            PeerCol::Proto | PeerCol::Latency => 0.95,
+            PeerCol::Cost => 0.9,
+            PeerCol::Loss => 0.8,
             _ => 1.0,
         }
     }
@@ -2563,7 +2570,7 @@ impl App {
                 Align2::LEFT_CENTER,
                 col.label(),
                 FONT_SM,
-                DIM(),
+                MUTED(),
             );
         }
         p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, BORDER()));
@@ -2578,7 +2585,8 @@ impl App {
         for (col, x, cw) in self.peer_col_layout(row.width()) {
             let pos = row.left() + x;
             let cy = row.center().y;
-            let max_chars = (((cw - 4.0) / 7.0) as usize).max(4);
+            // Keep a wider gutter so neighbouring cells never read as one run.
+            let max_chars = (((cw - 10.0) / 7.0) as usize).max(4);
             match col {
                 PeerCol::Hostname => {
                     let name = if peer.hostname.is_empty() {
@@ -2629,7 +2637,7 @@ impl App {
                 PeerCol::Loss => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), FONT_SM, if peer.loss > 1.0 { WARN() } else { MUTED() }),
                 PeerCol::Tx => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, format!("↑ {}", service::format_bytes(peer.tx)), FONT_SM, MUTED()),
                 PeerCol::Rx => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, format!("↓ {}", service::format_bytes(peer.rx)), FONT_SM, MUTED()),
-                PeerCol::Nat => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, if peer.nat_type.is_empty() { "—".to_owned() } else { peer.nat_type.clone() }, FONT_SM, MUTED()),
+                PeerCol::Nat => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.nat_type.is_empty() { "—" } else { &peer.nat_type }, max_chars), FONT_SM, MUTED()),
                 PeerCol::Version => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.version.is_empty() { "—" } else { &peer.version }, max_chars), FONT_SM, DIM()),
                 PeerCol::NodeId => mono(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.id.is_empty() { "—" } else { &peer.id }, max_chars), FONT_SM, DIM()),
                 PeerCol::Relay => {
