@@ -205,6 +205,131 @@ struct LogEntry {
     lines: Vec<String>,
 }
 
+/// Selectable member-table columns. The old client let users choose which
+/// peer fields to show (NAT type, node id, relay, ...); the data comes from
+/// the core's `peer` JSON, so the columns are just a display choice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeerCol {
+    Hostname,
+    Ipv4,
+    Cidr,
+    Cost,
+    Proto,
+    Latency,
+    Loss,
+    Tx,
+    Rx,
+    Nat,
+    Version,
+    NodeId,
+    Relay,
+    Routes,
+}
+
+impl PeerCol {
+    const ALL: [PeerCol; 14] = [
+        PeerCol::Hostname,
+        PeerCol::Ipv4,
+        PeerCol::Cidr,
+        PeerCol::Cost,
+        PeerCol::Proto,
+        PeerCol::Latency,
+        PeerCol::Loss,
+        PeerCol::Tx,
+        PeerCol::Rx,
+        PeerCol::Nat,
+        PeerCol::Version,
+        PeerCol::NodeId,
+        PeerCol::Relay,
+        PeerCol::Routes,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            PeerCol::Hostname => "成员",
+            PeerCol::Ipv4 => "虚拟 IPv4",
+            PeerCol::Cidr => "网段",
+            PeerCol::Cost => "连接",
+            PeerCol::Proto => "隧道",
+            PeerCol::Latency => "延迟",
+            PeerCol::Loss => "丢包",
+            PeerCol::Tx => "上传",
+            PeerCol::Rx => "下载",
+            PeerCol::Nat => "NAT 类型",
+            PeerCol::Version => "版本",
+            PeerCol::NodeId => "节点 ID",
+            PeerCol::Relay => "中继",
+            PeerCol::Routes => "子网路由",
+        }
+    }
+
+    /// Stable key for settings.json; must not change between releases.
+    fn key(self) -> &'static str {
+        match self {
+            PeerCol::Hostname => "hostname",
+            PeerCol::Ipv4 => "ipv4",
+            PeerCol::Cidr => "cidr",
+            PeerCol::Cost => "cost",
+            PeerCol::Proto => "proto",
+            PeerCol::Latency => "latency",
+            PeerCol::Loss => "loss",
+            PeerCol::Tx => "tx",
+            PeerCol::Rx => "rx",
+            PeerCol::Nat => "nat",
+            PeerCol::Version => "version",
+            PeerCol::NodeId => "nodeid",
+            PeerCol::Relay => "relay",
+            PeerCol::Routes => "routes",
+        }
+    }
+
+    /// Relative column width; the hostname slot holds an avatar plus two lines.
+    fn weight(self) -> f32 {
+        match self {
+            PeerCol::Hostname => 2.2,
+            PeerCol::NodeId | PeerCol::Routes | PeerCol::Relay => 1.4,
+            PeerCol::Ipv4 | PeerCol::Nat => 1.3,
+            PeerCol::Cidr => 1.2,
+            _ => 1.0,
+        }
+    }
+
+    fn default_on(self) -> bool {
+        matches!(
+            self,
+            PeerCol::Hostname
+                | PeerCol::Ipv4
+                | PeerCol::Cost
+                | PeerCol::Proto
+                | PeerCol::Latency
+                | PeerCol::Loss
+                | PeerCol::Tx
+                | PeerCol::Rx
+                | PeerCol::Nat
+                | PeerCol::Version
+        )
+    }
+}
+
+fn default_peer_cols() -> Vec<PeerCol> {
+    PeerCol::ALL
+        .into_iter()
+        .filter(|c| c.default_on())
+        .collect()
+}
+
+fn load_peer_cols() -> Vec<PeerCol> {
+    let keys = settings::read_peer_cols().unwrap_or_default();
+    let mut cols: Vec<PeerCol> = PeerCol::ALL
+        .into_iter()
+        .filter(|c| keys.iter().any(|k| k == c.key()))
+        .collect();
+    if cols.is_empty() {
+        cols = default_peer_cols();
+    }
+    cols
+}
+
 const LOG_CAP: usize = 2000;
 /// Width of the time + level columns, reused to indent continuation lines.
 const LOG_INDENT: &str = "                  ";
@@ -680,6 +805,8 @@ struct App {
     search: String,
     peer_query: String,
     show_public_peers: bool,
+    peer_cols: Vec<PeerCol>,
+    show_peer_cols: bool,
     config: config::NetworkConfig,
     config_dirty: bool,
     config_source: String,
@@ -805,6 +932,8 @@ impl App {
             search: String::new(),
             peer_query: String::new(),
             show_public_peers: false,
+            peer_cols: load_peer_cols(),
+            show_peer_cols: false,
             config: config::NetworkConfig::default(),
             config_dirty: false,
             config_source: String::new(),
@@ -2443,23 +2572,16 @@ impl App {
         let box_r = Rect::from_min_size(Pos2::new(shead.right() - box_w, shead.center().y - 14.0), Vec2::new(box_w, 28.0));
         ui.put(box_r, egui::TextEdit::singleline(&mut self.peer_query).hint_text("搜索成员 / IP"));
         self.public_peer_toggle(ui, box_r.left() - 10.0, shead.center().y);
+        self.peer_cols_toggle(ui, nx + nw + 10.0, shead.center().y);
+
+        if self.show_peer_cols {
+            ui.add_space(6.0);
+            self.peer_cols_panel(ui);
+        }
 
         ui.add_space(8.0);
         let (th, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
-        let cols: [(&str, f32); 7] = [
-            ("成员", 0.00),
-            ("虚拟 IPv4", 0.28),
-            ("连接", 0.44),
-            ("延迟", 0.56),
-            ("上传", 0.66),
-            ("下载", 0.76),
-            ("丢包", 0.88),
-        ];
-        for (label, fx) in cols.iter() {
-            let dx = if *fx == 0.0 { 14.0 } else { 0.0 };
-            txt(&p, Pos2::new(th.left() + th.width() * fx + dx, th.center().y), Align2::LEFT_CENTER, *label, FONT_SM, DIM());
-        }
-        p.hline(th.x_range(), th.bottom() - 0.5, Stroke::new(1.0, BORDER()));
+        self.peer_table_header(&p, th);
 
         if !running {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
@@ -2489,49 +2611,16 @@ impl App {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
 
-            let name = if peer.hostname.is_empty() {
-                if peer.ip.is_empty() {
-                    peer.id.clone()
-                } else {
-                    peer.ip.clone()
-                }
-            } else {
-                short_peer_name(&peer.hostname).to_owned()
-            };
-            let (route_label, route_color) = route_badge(&peer.cost);
-            let accent = if peer.cost == "local" || peer.cost == "0" { ACCENT() } else { route_color };
-            let av = Pos2::new(row.left() + 26.0, row.center().y);
-            p.circle_filled(av, 13.0, CARD_HI());
-            let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_owned());
-            txt(&p, av, Align2::CENTER_CENTER, &initial, FONT_BASE, accent);
-            txt(&p, Pos2::new(row.left() + 46.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, 22), FONT_BODY, TEXT());
-            let id_text = if peer.id.is_empty() {
-                peer.version.clone()
-            } else {
-                format!("et-{}", truncate(&peer.id, 8))
-            };
-            mono(&p, Pos2::new(row.left() + 46.0, row.bottom() - 10.0), Align2::LEFT_BOTTOM, id_text, FONT_XS, DIM());
-            mono(&p, Pos2::new(row.left() + row.width() * 0.28, row.center().y), Align2::LEFT_CENTER, &peer.ip, FONT_BASE, MUTED());
-            pill(&p, Pos2::new(row.left() + row.width() * 0.44, row.center().y - 10.0), 20.0, route_label, route_color, route_color.gamma_multiply(0.16));
-            let latency = if peer.cost == "local" || peer.cost == "0" {
-                "0 ms".to_owned()
-            } else if peer.latency > 0.0 {
-                format!("{:.0} ms", peer.latency)
-            } else {
-                "—".to_owned()
-            };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, latency, FONT_BASE, lat_color(peer.latency as u32));
-            txt(&p, Pos2::new(row.left() + row.width() * 0.66, row.center().y), Align2::LEFT_CENTER, format!("↑ {}", service::format_bytes(peer.tx)), FONT_SM, MUTED());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.76, row.center().y), Align2::LEFT_CENTER, format!("↓ {}", service::format_bytes(peer.rx)), FONT_SM, MUTED());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.88, row.center().y), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), FONT_SM, if peer.loss > 1.0 { WARN() } else { MUTED() });
+            self.peer_cells(&p, row, peer);
 
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
-            let resp = if !peer.hostname.is_empty() && peer.hostname.chars().count() > 22 {
+            let resp = if !peer.hostname.is_empty() && peer.hostname.chars().count() > 16 {
                 resp.on_hover_text(format!(
-                    "成员：{}\nID：et-{}\n虚拟 IPv4：{}",
+                    "成员：{}\nID：et-{}\n虚拟 IPv4：{}\nNAT：{}",
                     peer.hostname,
                     peer.id,
                     if peer.ip.is_empty() { "—" } else { &peer.ip },
+                    if peer.nat_type.is_empty() { "—" } else { &peer.nat_type },
                 ))
             } else {
                 resp
@@ -2568,6 +2657,181 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// Visible columns with (column, x offset, slot width) inside a table of
+    /// this width. Slots are proportional to `PeerCol::weight`.
+    fn peer_col_layout(&self, width: f32) -> Vec<(PeerCol, f32, f32)> {
+        let total: f32 = self.peer_cols.iter().map(|c| c.weight()).sum();
+        let total = total.max(0.1);
+        let usable = (width - 28.0).max(40.0);
+        let mut x = 0.0;
+        self.peer_cols
+            .iter()
+            .map(|&col| {
+                let cw = usable * col.weight() / total;
+                let entry = (col, 14.0 + x, cw);
+                x += cw;
+                entry
+            })
+            .collect()
+    }
+
+    fn peer_table_header(&self, p: &egui::Painter, rect: Rect) {
+        for (col, x, _) in self.peer_col_layout(rect.width()) {
+            txt(
+                p,
+                Pos2::new(rect.left() + x, rect.center().y),
+                Align2::LEFT_CENTER,
+                col.label(),
+                FONT_SM,
+                DIM(),
+            );
+        }
+        p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, BORDER()));
+    }
+
+    fn peer_cells(&self, p: &egui::Painter, row: Rect, peer: &service::Peer) {
+        let route = if peer.hostname.is_empty() {
+            None
+        } else {
+            self.routes.iter().find(|r| r.hostname == peer.hostname)
+        };
+        for (col, x, cw) in self.peer_col_layout(row.width()) {
+            let pos = row.left() + x;
+            let cy = row.center().y;
+            let max_chars = (((cw - 4.0) / 7.0) as usize).max(4);
+            match col {
+                PeerCol::Hostname => {
+                    let name = if peer.hostname.is_empty() {
+                        if peer.ip.is_empty() {
+                            peer.id.clone()
+                        } else {
+                            peer.ip.clone()
+                        }
+                    } else {
+                        short_peer_name(&peer.hostname).to_owned()
+                    };
+                    let (_, route_color) = route_badge(&peer.cost);
+                    let accent = if peer.cost == "local" || peer.cost == "0" {
+                        ACCENT()
+                    } else {
+                        route_color
+                    };
+                    let av = Pos2::new(pos + 12.0, cy);
+                    p.circle_filled(av, 13.0, CARD_HI());
+                    let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_owned());
+                    txt(p, av, Align2::CENTER_CENTER, &initial, FONT_BASE, accent);
+                    let name_chars = (((cw - 34.0) / 7.5) as usize).max(5);
+                    txt(p, Pos2::new(pos + 32.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, name_chars), FONT_BODY, TEXT());
+                    let id_text = if peer.id.is_empty() {
+                        peer.version.clone()
+                    } else {
+                        format!("et-{}", truncate(&peer.id, 8))
+                    };
+                    mono(p, Pos2::new(pos + 32.0, row.bottom() - 10.0), Align2::LEFT_BOTTOM, id_text, FONT_XS, DIM());
+                }
+                PeerCol::Ipv4 => mono(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.ip.is_empty() { "—" } else { &peer.ip }, max_chars), FONT_BASE, MUTED()),
+                PeerCol::Cidr => mono(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.cidr.is_empty() { "—" } else { &peer.cidr }, max_chars), FONT_SM, DIM()),
+                PeerCol::Cost => {
+                    let (label, color) = route_badge(&peer.cost);
+                    pill(p, Pos2::new(pos, cy - 10.0), 20.0, label, color, color.gamma_multiply(0.16));
+                }
+                PeerCol::Proto => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.tunnel.is_empty() { "—" } else { &peer.tunnel }, max_chars), FONT_SM, MUTED()),
+                PeerCol::Latency => {
+                    let latency = if peer.cost == "local" || peer.cost == "0" {
+                        "0 ms".to_owned()
+                    } else if peer.latency > 0.0 {
+                        format!("{:.0} ms", peer.latency)
+                    } else {
+                        "—".to_owned()
+                    };
+                    txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, latency, FONT_BASE, lat_color(peer.latency as u32));
+                }
+                PeerCol::Loss => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), FONT_SM, if peer.loss > 1.0 { WARN() } else { MUTED() }),
+                PeerCol::Tx => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, format!("↑ {}", service::format_bytes(peer.tx)), FONT_SM, MUTED()),
+                PeerCol::Rx => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, format!("↓ {}", service::format_bytes(peer.rx)), FONT_SM, MUTED()),
+                PeerCol::Nat => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, if peer.nat_type.is_empty() { "—".to_owned() } else { peer.nat_type.clone() }, FONT_SM, MUTED()),
+                PeerCol::Version => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.version.is_empty() { "—" } else { &peer.version }, max_chars), FONT_SM, DIM()),
+                PeerCol::NodeId => mono(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.id.is_empty() { "—" } else { &peer.id }, max_chars), FONT_SM, DIM()),
+                PeerCol::Relay => {
+                    let (label, color) = match route {
+                        Some(r) if r.hops > 1.0 && !r.next_hop.is_empty() => {
+                            (truncate(&r.next_hop, max_chars), WARN())
+                        }
+                        Some(_) => ("—".to_owned(), DIM()),
+                        None => ("—".to_owned(), DIM()),
+                    };
+                    txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, label, FONT_SM, color);
+                }
+                PeerCol::Routes => {
+                    let label = route
+                        .map(|r| r.proxy_cidrs.join(", "))
+                        .filter(|s| !s.is_empty())
+                        .map(|s| truncate(&s, max_chars))
+                        .unwrap_or_else(|| "—".to_owned());
+                    txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, label, FONT_SM, DIM());
+                }
+            }
+        }
+    }
+
+    fn peer_cols_toggle(&mut self, ui: &mut egui::Ui, left_x: f32, center_y: f32) {
+        let label = if self.show_peer_cols { "收起列设置" } else { "显示设置" };
+        let tw = text_w(label, FONT_SM) + 12.0;
+        let r = Rect::from_min_size(Pos2::new(left_x, center_y - 12.0), Vec2::new(tw, 24.0));
+        let resp = ui.put(
+            r,
+            egui::Button::new(RichText::new(label).size(FONT_SM).color(DIM())).frame(false),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            self.show_peer_cols = !self.show_peer_cols;
+        }
+    }
+
+    fn peer_cols_panel(&mut self, ui: &mut egui::Ui) {
+        let mut cols = self.peer_cols.clone();
+        let mut removed_last = false;
+        egui::Frame::new()
+            .fill(tint(6))
+            .stroke(Stroke::new(1.0, tint(14)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("数据列").size(FONT_SM).color(DIM()));
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for col in PeerCol::ALL {
+                        let mut on = cols.contains(&col);
+                        if ui
+                            .checkbox(&mut on, RichText::new(col.label()).size(FONT_SM))
+                            .changed()
+                        {
+                            if on {
+                                cols.push(col);
+                            } else if cols.len() > 1 {
+                                cols.retain(|c| *c != col);
+                            } else {
+                                removed_last = true;
+                            }
+                        }
+                    }
+                });
+            });
+        if removed_last {
+            self.toast(ui.ctx(), "至少保留一列", false);
+        }
+        let ordered: Vec<PeerCol> = PeerCol::ALL.into_iter().filter(|c| cols.contains(c)).collect();
+        if !ordered.is_empty() && ordered != self.peer_cols {
+            self.peer_cols = ordered;
+            let keys: Vec<String> = self.peer_cols.iter().map(|c| c.key().to_owned()).collect();
+            settings::write_peer_cols(&keys);
+        }
+        ui.add_space(8.0);
     }
 
     fn public_peer_toggle(&mut self, ui: &mut egui::Ui, right_x: f32, center_y: f32) {
@@ -2611,6 +2875,11 @@ impl App {
         let box_r = Rect::from_min_size(Pos2::new(head.right() - box_w, head.center().y - 14.0), Vec2::new(box_w, 28.0));
         ui.put(box_r, egui::TextEdit::singleline(&mut self.peer_query).hint_text("搜索成员 / IP / 节点 ID"));
         self.public_peer_toggle(ui, box_r.left() - 10.0, head.center().y);
+        self.peer_cols_toggle(ui, nx + nw + 10.0, head.center().y);
+
+        if self.show_peer_cols {
+            self.peer_cols_panel(ui);
+        }
 
         ui.add_space(10.0);
         if !running {
@@ -2624,22 +2893,7 @@ impl App {
         }
 
         let (th, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
-        let cols: [(&str, f32); 9] = [
-            ("成员", 0.00),
-            ("虚拟 IPv4", 0.19),
-            ("连接", 0.32),
-            ("延迟", 0.40),
-            ("丢包", 0.48),
-            ("上传", 0.56),
-            ("下载", 0.65),
-            ("隧道", 0.74),
-            ("版本", 0.85),
-        ];
-        for (label, fx) in cols.iter() {
-            let dx = if *fx == 0.0 { 14.0 } else { 0.0 };
-            txt(&p, Pos2::new(th.left() + th.width() * fx + dx, th.center().y), Align2::LEFT_CENTER, *label, FONT_SM, DIM());
-        }
-        p.hline(th.x_range(), th.bottom() - 0.5, Stroke::new(1.0, BORDER()));
+        self.peer_table_header(&p, th);
 
         let idxs = self.visible_peers();
         let shown = idxs.len();
@@ -2651,36 +2905,7 @@ impl App {
                 p.rect_filled(row, CornerRadius::same(8), CARD());
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            let name = if peer.hostname.is_empty() {
-                if peer.ip.is_empty() { peer.id.clone() } else { peer.ip.clone() }
-            } else {
-                short_peer_name(&peer.hostname).to_owned()
-            };
-            let (route_label, route_color) = route_badge(&peer.cost);
-            let accent = if peer.cost == "local" || peer.cost == "0" { ACCENT() } else { route_color };
-            let av = Pos2::new(row.left() + 26.0, row.center().y);
-            p.circle_filled(av, 13.0, CARD_HI());
-            let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_owned());
-            txt(&p, av, Align2::CENTER_CENTER, &initial, FONT_BASE, accent);
-            txt(&p, Pos2::new(row.left() + 46.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, 16), FONT_BODY, TEXT());
-            let id_text = if peer.id.is_empty() { peer.version.clone() } else { format!("et-{}", truncate(&peer.id, 8)) };
-            mono(&p, Pos2::new(row.left() + 46.0, row.bottom() - 10.0), Align2::LEFT_BOTTOM, id_text, FONT_XS, DIM());
-            mono(&p, Pos2::new(row.left() + row.width() * 0.19, row.center().y), Align2::LEFT_CENTER, &peer.ip, FONT_BASE, MUTED());
-            pill(&p, Pos2::new(row.left() + row.width() * 0.32, row.center().y - 10.0), 20.0, route_label, route_color, route_color.gamma_multiply(0.16));
-            let latency = if peer.cost == "local" || peer.cost == "0" {
-                "0 ms".to_owned()
-            } else if peer.latency > 0.0 {
-                format!("{:.0} ms", peer.latency)
-            } else {
-                "—".to_owned()
-            };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.40, row.center().y), Align2::LEFT_CENTER, latency, FONT_BASE, lat_color(peer.latency as u32));
-            txt(&p, Pos2::new(row.left() + row.width() * 0.48, row.center().y), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), FONT_SM, if peer.loss > 1.0 { WARN() } else { MUTED() });
-            txt(&p, Pos2::new(row.left() + row.width() * 0.56, row.center().y), Align2::LEFT_CENTER, format!("↑ {}", service::format_bytes(peer.tx)), FONT_SM, MUTED());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.65, row.center().y), Align2::LEFT_CENTER, format!("↓ {}", service::format_bytes(peer.rx)), FONT_SM, MUTED());
-            let tunnel = if peer.tunnel.is_empty() { "—".to_owned() } else { peer.tunnel.clone() };
-            txt(&p, Pos2::new(row.left() + row.width() * 0.74, row.center().y), Align2::LEFT_CENTER, truncate(&tunnel, 9), FONT_SM, MUTED());
-            txt(&p, Pos2::new(row.left() + row.width() * 0.85, row.center().y), Align2::LEFT_CENTER, truncate(&peer.version, 9), FONT_SM, DIM());
+            self.peer_cells(&p, row, peer);
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
             if !peer.hostname.is_empty()
                 && (peer.hostname.chars().count() > 16
@@ -2688,12 +2913,13 @@ impl App {
                     || peer.version.chars().count() > 9)
             {
                 resp.on_hover_text(format!(
-                    "成员：{}\nID：et-{}\n虚拟 IPv4：{}\n隧道：{}\n版本：{}",
+                    "成员：{}\nID：et-{}\n虚拟 IPv4：{}\n隧道：{}\n版本：{}\nNAT：{}",
                     peer.hostname,
                     peer.id,
                     if peer.ip.is_empty() { "—" } else { &peer.ip },
-                    tunnel,
+                    if peer.tunnel.is_empty() { "—" } else { &peer.tunnel },
                     peer.version,
+                    if peer.nat_type.is_empty() { "—" } else { &peer.nat_type },
                 ));
             }
         }

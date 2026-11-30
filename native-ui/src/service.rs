@@ -72,12 +72,14 @@ impl Instance {
 pub struct Peer {
     pub hostname: String,
     pub ip: String,
+    pub cidr: String,
     pub cost: String,
     pub latency: f64,
     pub loss: f64,
     pub rx: f64,
     pub tx: f64,
     pub tunnel: String,
+    pub nat_type: String,
     pub id: String,
     pub version: String,
 }
@@ -1199,6 +1201,7 @@ fn parse_peers(value: &Value) -> Vec<Peer> {
         .map(|p| Peer {
             hostname: text_field(p, "hostname"),
             ip: text_field(p, "ipv4"),
+            cidr: text_field(p, "cidr"),
             cost: match p.get("cost") {
                 Some(Value::String(s)) => s.to_lowercase(),
                 Some(Value::Number(n)) => n.to_string(),
@@ -1217,6 +1220,7 @@ fn parse_peers(value: &Value) -> Vec<Peer> {
                 _ => 0.0,
             },
             tunnel: text_field(p, "tunnel_proto"),
+            nat_type: text_field(p, "nat_type"),
             id: text_field(p, "id"),
             version: text_field(p, "version"),
         })

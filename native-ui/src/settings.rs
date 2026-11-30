@@ -246,18 +246,43 @@ pub fn read_theme_mode() -> Option<String> {
 }
 
 pub fn write_theme_mode(mode: &str) {
-    let mut value = load_ui_settings();
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert(
-            "theme".to_owned(),
-            serde_json::Value::String(mode.to_owned()),
-        );
+    write_setting("theme", serde_json::Value::String(mode.to_owned()));
+}
+
+/// Visible member-table columns, stored as stable keys (see `PeerCol::key`).
+pub fn read_peer_cols() -> Option<Vec<String>> {
+    Some(
+        load_ui_settings()
+            .get("peer_cols")?
+            .as_array()?
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+pub fn write_peer_cols(keys: &[String]) {
+    write_setting(
+        "peer_cols",
+        serde_json::Value::Array(
+            keys.iter()
+                .map(|k| serde_json::Value::String(k.clone()))
+                .collect(),
+        ),
+    );
+}
+
+fn write_setting(key: &str, value: serde_json::Value) {
+    let mut settings = load_ui_settings();
+    if let Some(obj) = settings.as_object_mut() {
+        obj.insert(key.to_owned(), value);
     }
     let path = ui_settings_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(bytes) = serde_json::to_vec_pretty(&value) {
+    if let Ok(bytes) = serde_json::to_vec_pretty(&settings) {
         let _ = std::fs::write(path, bytes);
     }
 }
