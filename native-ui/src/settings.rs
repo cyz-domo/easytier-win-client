@@ -359,15 +359,16 @@ pub fn write_skip_version(version: &str) {
     write_setting("skip_version", serde_json::Value::String(version.to_owned()));
 }
 
-/// Per-instance traffic baseline so the session totals survive a UI restart
-/// (an in-app update relaunches the client). `last_rx`/`last_tx` are the peer
-/// counter sums at save time; the next start adds the gap since then.
-#[derive(Clone, Copy, Default)]
+/// Per-instance traffic baseline so the session totals and recent 60s speed
+/// curve survive a UI restart or instance switch. `last_rx`/`last_tx` are the
+/// peer counter sums at save time; the next start adds the gap since then.
+#[derive(Clone, Default)]
 pub struct TrafficSnapshot {
     pub rx: f64,
     pub tx: f64,
     pub last_rx: f64,
     pub last_tx: f64,
+    pub history: Vec<(f32, f32)>,
 }
 
 fn traffic_path() -> PathBuf {
@@ -387,6 +388,24 @@ pub fn read_traffic() -> std::collections::HashMap<String, TrafficSnapshot> {
     };
     for (id, item) in entries {
         let num = |key: &str| item.get(key).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        let history: Vec<(f32, f32)> = item
+            .get("history")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|pair| {
+                        let p = pair.as_array()?;
+                        let rx = p.first()?.as_f64()? as f32;
+                        let tx = p.get(1)?.as_f64()? as f32;
+                        if rx.is_finite() && tx.is_finite() {
+                            Some((rx.max(0.0), tx.max(0.0)))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         map.insert(
             id.clone(),
             TrafficSnapshot {
@@ -394,6 +413,7 @@ pub fn read_traffic() -> std::collections::HashMap<String, TrafficSnapshot> {
                 tx: num("tx"),
                 last_rx: num("last_rx"),
                 last_tx: num("last_tx"),
+                history,
             },
         );
     }
@@ -403,6 +423,16 @@ pub fn read_traffic() -> std::collections::HashMap<String, TrafficSnapshot> {
 pub fn write_traffic(map: &std::collections::HashMap<String, TrafficSnapshot>) {
     let mut entries = serde_json::Map::new();
     for (id, snap) in map {
+        let hist: Vec<serde_json::Value> = snap
+            .history
+            .iter()
+            .rev()
+            .take(30)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|(rx, tx)| serde_json::json!([rx, tx]))
+            .collect();
         entries.insert(
             id.clone(),
             serde_json::json!({
@@ -410,6 +440,7 @@ pub fn write_traffic(map: &std::collections::HashMap<String, TrafficSnapshot>) {
                 "tx": snap.tx,
                 "last_rx": snap.last_rx,
                 "last_tx": snap.last_tx,
+                "history": hist,
             }),
         );
     }

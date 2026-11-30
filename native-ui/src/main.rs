@@ -1014,6 +1014,9 @@ impl App {
         if self.active.as_deref() == Some(id.as_str()) {
             return;
         }
+        if self.active.is_some() && !self.traffic_store.is_empty() {
+            settings::write_traffic(&self.traffic_store);
+        }
         self.active = Some(id.clone());
         settings::write_active_id(&id);
         let _ = self.actions.send(service::Action::SetActive(id.clone()));
@@ -1131,10 +1134,11 @@ impl App {
                         tx: self.session_tx,
                         last_rx: rx_total,
                         last_tx: tx_total,
+                        history: self.history.iter().copied().collect(),
                     },
                 );
             }
-            if self.traffic_saved_at.elapsed() >= Duration::from_secs(10) {
+            if self.traffic_saved_at.elapsed() >= Duration::from_secs(5) {
                 self.traffic_saved_at = Instant::now();
                 settings::write_traffic(&self.traffic_store);
             }
@@ -1155,10 +1159,22 @@ impl App {
     }
 
     fn restore_traffic(&mut self, id: &str) {
-        if let Some(snap) = self.traffic_store.get(id).copied() {
+        if let Some(snap) = self.traffic_store.get(id).cloned() {
             self.session_rx = snap.rx;
             self.session_tx = snap.tx;
             self.traffic_resume = Some((snap.last_rx, snap.last_tx));
+            if !snap.history.is_empty() {
+                let mut h = VecDeque::with_capacity(30);
+                let skip = snap.history.len().saturating_sub(30);
+                let tail = &snap.history[skip..];
+                for _ in tail.len()..30 {
+                    h.push_back((0.0, 0.0));
+                }
+                for &pt in tail {
+                    h.push_back(pt);
+                }
+                self.history = h;
+            }
         }
     }
 
@@ -5298,6 +5314,14 @@ fn nice_speed_max(peak: f32) -> f32 {
         10.0
     };
     step * exp
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if !self.traffic_store.is_empty() {
+            settings::write_traffic(&self.traffic_store);
+        }
+    }
 }
 
 impl eframe::App for App {
