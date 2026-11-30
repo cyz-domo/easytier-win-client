@@ -1985,9 +1985,10 @@ impl App {
                         } else if filtered.is_empty() && picker.rx.is_none() {
                             ui.label(RichText::new("没有匹配的节点").size(FONT_SM).color(DIM()));
                         }
+                        let picker_h = (ctx.content_rect().height() - 230.0).clamp(220.0, 430.0);
                         ScrollArea::vertical()
                             .id_salt("public-node-list")
-                            .max_height(430.0)
+                            .max_height(picker_h)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -2065,12 +2066,18 @@ impl App {
                             &mut close,
                         );
                         if !offer.notes.trim().is_empty() {
-                            glass_section(ui, "更新内容", |ui| {
-                                ui.label(
-                                    RichText::new(offer.notes.trim())
-                                        .size(FONT_SM)
-                                        .color(MUTED()),
-                                );
+                            glass_section(ui, i18n::t("更新内容", "Release Notes"), |ui| {
+                                ScrollArea::vertical()
+                                    .id_salt("update-notes-scroll")
+                                    .max_height(180.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(offer.notes.trim())
+                                                .size(FONT_SM)
+                                                .color(MUTED()),
+                                        );
+                                    });
                             });
                         }
                         if downloading {
@@ -2417,46 +2424,76 @@ impl App {
 
         let active = self.active.clone();
         let mut clicked: Option<String> = None;
-        for inst in visible {
-            let selected = active.as_deref() == Some(inst.id.as_str());
-            let (item, resp) = ui.allocate_exact_size(Vec2::new(w, 56.0), Sense::click());
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if selected {
-                p.rect_filled(
-                    item.translate(Vec2::new(0.0, 1.5)),
-                    CornerRadius::same(RADIUS),
-                    Color32::from_black_alpha(if is_light() { 12 } else { 26 }),
-                );
-                p.rect_filled(item, CornerRadius::same(RADIUS), CARD());
-                p.rect_stroke(
-                    item,
-                    CornerRadius::same(RADIUS),
-                    Stroke::new(1.0, ACCENT().gamma_multiply(if is_light() { 0.35 } else { 0.42 })),
-                    StrokeKind::Inside,
-                );
-                p.rect_filled(
-                    Rect::from_min_size(Pos2::new(item.left() + 1.0, item.top() + 11.0), Vec2::new(3.0, item.height() - 22.0)),
-                    CornerRadius::same(2),
-                    ACCENT(),
-                );
-            } else if resp.hovered() {
-                p.rect_filled(item, CornerRadius::same(RADIUS), HOVER_WEAK().gamma_multiply(0.65));
-            }
-            if selected {
-                txt_bold(&p, Pos2::new(item.left() + 14.0, item.top() + 9.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, TEXT());
-            } else {
-                txt(&p, Pos2::new(item.left() + 14.0, item.top() + 9.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, MUTED());
-            }
-            let sub = truncate(&inst.status_label(), 16);
-            txt(&p, Pos2::new(item.left() + 14.0, item.bottom() - 9.0), Align2::LEFT_BOTTOM, sub, FONT_SM, if selected { MUTED() } else { DIM() });
-            kit::status_dot(&p, Pos2::new(item.right() - 16.0, item.center().y), 4.0, &inst.observed, time);
-            if resp.clicked() {
-                clicked = Some(inst.id.clone());
-            }
-            ui.add_space(6.0);
-        }
+        let no_matches = visible.is_empty() && !self.instances.is_empty();
+        let rows = if self.font_loaded { 1.0 } else { 2.0 };
+        let gap_y = ui.spacing().item_spacing.y;
+        let footer_h = 10.0 + 34.0 + 8.0 + CONTROL_H + 10.0 + (16.0 + rows * 16.0) + gap_y * 4.0;
+        let list_h = (ui.available_height() - footer_h).max(64.0);
+
+        ScrollArea::vertical()
+            .id_salt("sidebar-instances")
+            .max_height(list_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let lp = ui.painter().clone();
+                let lw = ui.available_width();
+                for inst in visible {
+                    let selected = active.as_deref() == Some(inst.id.as_str());
+                    let (item, resp) = ui.allocate_exact_size(Vec2::new(lw, 56.0), Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if selected {
+                        lp.rect_filled(
+                            item.translate(Vec2::new(0.0, 1.5)),
+                            CornerRadius::same(RADIUS),
+                            Color32::from_black_alpha(if is_light() { 12 } else { 26 }),
+                        );
+                        lp.rect_filled(item, CornerRadius::same(RADIUS), CARD());
+                        lp.rect_stroke(
+                            item,
+                            CornerRadius::same(RADIUS),
+                            Stroke::new(1.0, ACCENT().gamma_multiply(if is_light() { 0.35 } else { 0.42 })),
+                            StrokeKind::Inside,
+                        );
+                        lp.rect_filled(
+                            Rect::from_min_size(Pos2::new(item.left() + 1.0, item.top() + 11.0), Vec2::new(3.0, item.height() - 22.0)),
+                            CornerRadius::same(2),
+                            ACCENT(),
+                        );
+                    } else if resp.hovered() {
+                        lp.rect_filled(item, CornerRadius::same(RADIUS), HOVER_WEAK().gamma_multiply(0.65));
+                    }
+                    if selected {
+                        txt_bold(&lp, Pos2::new(item.left() + 14.0, item.top() + 9.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, TEXT());
+                    } else {
+                        txt(&lp, Pos2::new(item.left() + 14.0, item.top() + 9.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, MUTED());
+                    }
+                    let sub = truncate(&inst.status_label(), 16);
+                    txt(&lp, Pos2::new(item.left() + 14.0, item.bottom() - 9.0), Align2::LEFT_BOTTOM, sub, FONT_SM, if selected { MUTED() } else { DIM() });
+                    kit::status_dot(&lp, Pos2::new(item.right() - 16.0, item.center().y), 4.0, &inst.observed, time);
+                    if resp.clicked() {
+                        clicked = Some(inst.id.clone());
+                    }
+                    ui.add_space(6.0);
+                }
+
+                if self.instances.is_empty() {
+                    let (empty, _) = ui.allocate_exact_size(Vec2::new(lw, 44.0), Sense::hover());
+                    let message = if let Some(err) = &self.service_error {
+                        format!("{}\n{err}", i18n::t("服务不可用", "Service unavailable"))
+                    } else if self.service_running {
+                        i18n::t("暂无网络实例", "No networks yet").to_owned()
+                    } else {
+                        i18n::t("正在连接后台服务…", "Connecting to service…").to_owned()
+                    };
+                    txt(&lp, Pos2::new(empty.left() + 4.0, empty.top()), Align2::LEFT_TOP, message, FONT_SM, DIM());
+                } else if no_matches {
+                    let (empty, _) = ui.allocate_exact_size(Vec2::new(lw, 32.0), Sense::hover());
+                    txt(&lp, Pos2::new(empty.left() + 4.0, empty.top() + 4.0), Align2::LEFT_TOP, i18n::t("没有匹配的网络", "No matching networks"), FONT_SM, DIM());
+                }
+            });
+
         if let Some(id) = clicked {
             self.set_active(id);
             if self.tab == Tab::Settings {
@@ -2464,20 +2501,11 @@ impl App {
             }
         }
 
-        if self.instances.is_empty() {
-            let (empty, _) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::hover());
-            let message = if let Some(err) = &self.service_error {
-                format!("{}\n{err}", i18n::t("服务不可用", "Service unavailable"))
-            } else if self.service_running {
-                i18n::t("暂无网络实例", "No networks yet").to_owned()
-            } else {
-                i18n::t("正在连接后台服务…", "Connecting to service…").to_owned()
-            };
-            txt(&p, Pos2::new(empty.left() + 4.0, empty.top()), Align2::LEFT_TOP, message, FONT_SM, DIM());
-        }
-
-        let rest = (ui.available_height() - 144.0).max(0.0);
-        ui.allocate_space(Vec2::new(w, rest));
+        let (sep, _) = ui.allocate_exact_size(Vec2::new(w, 10.0), Sense::hover());
+        p.line_segment(
+            [Pos2::new(sep.left(), sep.center().y), Pos2::new(sep.right(), sep.center().y)],
+            Stroke::new(1.0, BORDER().gamma_multiply(0.65)),
+        );
 
         // Global Settings entry decoupled from per-network tabs
         let settings_active = self.tab == Tab::Settings;
@@ -2691,7 +2719,7 @@ impl App {
             );
             left_limit = restart.left() - 10.0;
             let restart_id = ui.make_persistent_id("run-restart");
-            if kit::icon_button_at(ui, restart_id, restart, icons::Icon::Restart, "重启网络", enabled)
+            if kit::icon_button_at(ui, restart_id, restart, icons::Icon::Restart, i18n::t("重启网络", "Restart network"), enabled)
                 .clicked()
                 && enabled
             {
@@ -2701,7 +2729,9 @@ impl App {
 
         if let Some(offer) = self.update_offer.clone() {
             let label = if self.update_phase == UpdatePhase::Ready {
-                "更新已就绪".to_owned()
+                i18n::t("更新已就绪", "Update ready").to_owned()
+            } else if i18n::is_en() {
+                format!("Update v{}", offer.version)
             } else {
                 format!("可更新 v{}", offer.version)
             };
@@ -3631,9 +3661,9 @@ impl App {
             if i == 0 {
                 let resp = ui.interact(r, egui::Id::new("copy-ip"), Sense::click());
                 let resp = resp.on_hover_text(if ip_clean.is_empty() {
-                    "启动网络后显示虚拟 IP"
+                    i18n::t("启动网络后显示虚拟 IP", "Virtual IP appears after starting")
                 } else {
-                    "点击复制虚拟 IP"
+                    i18n::t("点击复制虚拟 IP", "Click to copy virtual IP")
                 });
                 if resp.hovered() && !ip_clean.is_empty() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3669,13 +3699,27 @@ impl App {
         ui.add_space(8.0);
         if !running {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，点击右上角「启动网络」后显示成员", FONT_BASE, DIM());
+            txt(
+                &p,
+                Pos2::new(row.left() + 14.0, row.center().y),
+                Align2::LEFT_CENTER,
+                i18n::t("网络未运行，点击右上角「启动网络」后显示成员", "Network is stopped. Click Start in the top bar to view peers."),
+                FONT_BASE,
+                DIM(),
+            );
             return;
         }
 
         if let Some(err) = &self.status_error {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, format!("内核数据暂不可用：{err}"), FONT_BASE, WARN());
+            txt(
+                &p,
+                Pos2::new(row.left() + 14.0, row.center().y),
+                Align2::LEFT_CENTER,
+                format!("{}{err}", i18n::t("内核数据暂不可用：", "Core data unavailable: ")),
+                FONT_BASE,
+                WARN(),
+            );
         }
 
         self.peer_table(ui, "status");
@@ -6142,11 +6186,7 @@ impl App {
             self.clone_instance(&ctx);
         }
         if delete_clicked {
-            if self.instances.len() <= 1 {
-                self.toast(&ctx, "至少保留一个网络实例", false);
-            } else {
-                self.confirm_remove();
-            }
+            self.confirm_remove();
         }
     }
 
@@ -6206,7 +6246,8 @@ impl App {
         }
         let mut copy_logs = false;
 
-        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 540.0), Sense::hover());
+        let card_h = (ui.available_height() - 12.0).max(240.0);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, card_h), Sense::hover());
         card(&p, r);
         let log_title = i18n::t("运行日志", "Runtime Logs");
         txt_bold(&p, Pos2::new(r.left() + 18.0, r.top() + 16.0), Align2::LEFT_TOP, log_title, FONT_LG, TEXT());
@@ -6760,10 +6801,11 @@ impl eframe::App for App {
             ui.set_width(full_w);
             ui.add_space(6.0);
             match self.tab {
-                // The member table owns its scrolling (fixed header + pinned
-                // horizontal bar), so these tabs skip the page-level scroll.
+                // The member table and logs view own their scrolling, so these
+                // tabs skip the outer page-level scroll to avoid nested bars.
                 Tab::Status => self.status_tab(ui),
                 Tab::Peers => self.peers_tab(ui),
+                Tab::Logs => self.logs_tab(ui),
                 _ => {
                     ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -6774,9 +6816,8 @@ impl eframe::App for App {
                                 Tab::Traffic => self.traffic_tab(ui),
                                 Tab::Routes => self.routes_tab(ui),
                                 Tab::Config => self.config_tab(ui),
-                                Tab::Logs => self.logs_tab(ui),
                                 Tab::Settings => self.settings_tab(ui),
-                                Tab::Status | Tab::Peers => {}
+                                Tab::Status | Tab::Peers | Tab::Logs => {}
                             }
                             ui.add_space(24.0);
                         });
