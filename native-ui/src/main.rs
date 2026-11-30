@@ -6465,7 +6465,7 @@ fn string_list(ui: &mut egui::Ui, values: &mut Vec<String>, placeholder: &str) -
             {
                 changed = true;
             }
-            if kit::icon_button(ui, icons::Icon::Minus, "移除此项", true).clicked() {
+            if kit::icon_button(ui, icons::Icon::Minus, i18n::t("移除此项", "Remove item"), true).clicked() {
                 remove = Some(i);
             }
         });
@@ -6476,7 +6476,7 @@ fn string_list(ui: &mut egui::Ui, values: &mut Vec<String>, placeholder: &str) -
     }
     if kit::button(
         ui,
-        kit::Btn::new("添加")
+        kit::Btn::new(i18n::t("添加", "Add"))
             .icon(icons::Icon::Plus)
             .width(76.0)
             .height(theme::CONTROL_H_SM),
@@ -6525,7 +6525,7 @@ fn port_forwards_editor(ui: &mut egui::Ui, forwards: &mut Vec<config::PortForwar
                     egui::DragValue::new(&mut fwd.dst_port).range(1..=65535),
                 )
                 .changed();
-            if kit::icon_button(ui, icons::Icon::Minus, "移除此条转发", true).clicked() {
+            if kit::icon_button(ui, icons::Icon::Minus, i18n::t("移除此条转发", "Remove forward"), true).clicked() {
                 remove = Some(i);
             }
         });
@@ -6536,9 +6536,9 @@ fn port_forwards_editor(ui: &mut egui::Ui, forwards: &mut Vec<config::PortForwar
     }
     if kit::button(
         ui,
-        kit::Btn::new("添加转发")
+        kit::Btn::new(i18n::t("添加转发", "Add Forward"))
             .icon(icons::Icon::Plus)
-            .width(88.0)
+            .width(104.0)
             .height(theme::CONTROL_H_SM),
     )
     .clicked()
