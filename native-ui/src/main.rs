@@ -210,10 +210,15 @@ const LOG_CAP: usize = 2000;
 const LOG_INDENT: &str = "                  ";
 
 fn classify_log_head(line: &str) -> Option<(String, String, String)> {
-    let mut parts = line.splitn(3, char::is_whitespace);
-    let stamp = parts.next()?;
-    let level = parts.next()?;
-    let rest = parts.next()?;
+    // The core pads the level to five columns ("...Z  INFO"), so split on
+    // whitespace boundaries instead of single separators.
+    let line = line.trim_start();
+    let stamp_end = line.find(char::is_whitespace)?;
+    let stamp = &line[..stamp_end];
+    let after_stamp = line[stamp_end..].trim_start();
+    let level_end = after_stamp.find(char::is_whitespace)?;
+    let level = &after_stamp[..level_end];
+    let rest = after_stamp[level_end..].trim_start();
     if stamp.len() < 19
         || !stamp.contains(['T', '-'])
         || level.is_empty()
@@ -231,7 +236,7 @@ fn classify_log_head(line: &str) -> Option<(String, String, String)> {
     } else {
         level
     };
-    Some((time, level, rest.trim().to_owned()))
+    Some((time, level, rest.to_owned()))
 }
 
 fn guess_level(text: &str) -> String {
