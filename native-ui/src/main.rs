@@ -210,6 +210,27 @@ impl PeerCol {
         }
     }
 
+    /// Slot width below which the column's typical value gets clipped. When
+    /// the columns cannot all fit, these widths are kept and the table scrolls
+    /// horizontally instead of squeezing text.
+    fn min_width(self) -> f32 {
+        match self {
+            PeerCol::Hostname => 168.0,
+            PeerCol::Ipv4 => 112.0,
+            PeerCol::Cidr => 118.0,
+            PeerCol::Cost => 64.0,
+            PeerCol::Proto => 84.0,
+            PeerCol::Latency => 72.0,
+            PeerCol::Loss => 64.0,
+            PeerCol::Tx | PeerCol::Rx => 92.0,
+            PeerCol::Nat => 118.0,
+            PeerCol::Version => 100.0,
+            PeerCol::NodeId => 112.0,
+            PeerCol::Relay => 96.0,
+            PeerCol::Routes => 140.0,
+        }
+    }
+
     fn default_on(self) -> bool {
         matches!(
             self,
@@ -723,6 +744,7 @@ struct App {
     show_public_peers: bool,
     peer_cols: Vec<PeerCol>,
     show_peer_cols: bool,
+    peer_scroll_x: f32,
     config: config::NetworkConfig,
     config_dirty: bool,
     config_source: String,
@@ -848,6 +870,7 @@ impl App {
             show_public_peers: false,
             peer_cols: load_peer_cols(),
             show_peer_cols: false,
+            peer_scroll_x: 0.0,
             config: config::NetworkConfig::default(),
             config_dirty: false,
             config_source: String::new(),
@@ -2465,9 +2488,6 @@ impl App {
         }
 
         ui.add_space(8.0);
-        let (th, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
-        self.peer_table_header(&p, th);
-
         if !running {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
             txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，点击右上角「启动网络」后显示成员", FONT_BASE, DIM());
@@ -2479,53 +2499,7 @@ impl App {
             txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, format!("内核数据暂不可用：{err}"), FONT_BASE, WARN());
         }
 
-        let idxs = self.visible_peers();
-        let peers = self.peers.clone();
-        for i in idxs {
-            let peer = &peers[i];
-            let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::click());
-            let hovered = resp.hovered();
-            let selected = self.selected_peer == Some(i);
-            if hovered || selected {
-                p.rect_filled(row, CornerRadius::same(8), CARD());
-            }
-            if selected {
-                p.rect_stroke(row, CornerRadius::same(8), Stroke::new(1.0, ACCENT().gamma_multiply(0.55)), StrokeKind::Inside);
-            }
-            if hovered {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-
-            self.peer_cells(&p, row, peer);
-
-            p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
-            let resp = if !peer.hostname.is_empty() && peer.hostname.chars().count() > 16 {
-                resp.on_hover_text(format!(
-                    "成员：{}\nID：et-{}\n虚拟 IPv4：{}\nNAT：{}",
-                    peer.hostname,
-                    peer.id,
-                    if peer.ip.is_empty() { "—" } else { &peer.ip },
-                    if peer.nat_type.is_empty() { "—" } else { &peer.nat_type },
-                ))
-            } else {
-                resp
-            };
-            if resp.clicked() {
-                self.selected_peer = Some(i);
-            }
-        }
-
-        if running && self.status_error.is_none() && self.visible_peers().is_empty() {
-            let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            let message = if self.peers.is_empty() {
-                "等待内核返回成员数据…"
-            } else if !self.show_public_peers {
-                "仅剩公共节点（已隐藏），点击右侧「显示公共节点」查看"
-            } else {
-                "当前筛选条件下没有成员"
-            };
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, FONT_BASE, DIM());
-        }
+        self.peer_table(ui, "status");
     }
 
     fn visible_peers(&self) -> Vec<usize> {
@@ -2545,25 +2519,29 @@ impl App {
     }
 
     /// Visible columns with (column, x offset, slot width) inside a table of
-    /// this width. Slots are proportional to `PeerCol::weight`.
-    fn peer_col_layout(&self, width: f32) -> Vec<(PeerCol, f32, f32)> {
-        let total: f32 = self.peer_cols.iter().map(|c| c.weight()).sum();
-        let total = total.max(0.1);
+    /// this width. Columns get their minimum readable width first; leftover
+    /// space is handed out by weight. When even the minimums overflow, the
+    /// slots keep their width and `scroll_x` slides the whole row instead.
+    fn peer_col_layout(&self, width: f32, scroll_x: f32) -> Vec<(PeerCol, f32, f32)> {
         let usable = (width - 28.0).max(40.0);
-        let mut x = 0.0;
+        let min_total: f32 = self.peer_cols.iter().map(|c| c.min_width()).sum();
+        let extra = (usable - min_total).max(0.0);
+        let weight_total: f32 = self.peer_cols.iter().map(|c| c.weight()).sum::<f32>().max(0.1);
+        let offset = scroll_x.clamp(0.0, (min_total - usable).max(0.0));
+        let mut x = 14.0 - offset;
         self.peer_cols
             .iter()
             .map(|&col| {
-                let cw = usable * col.weight() / total;
-                let entry = (col, 14.0 + x, cw);
+                let cw = col.min_width() + extra * col.weight() / weight_total;
+                let entry = (col, x, cw);
                 x += cw;
                 entry
             })
             .collect()
     }
 
-    fn peer_table_header(&self, p: &egui::Painter, rect: Rect) {
-        for (col, x, _) in self.peer_col_layout(rect.width()) {
+    fn peer_table_header(&self, p: &egui::Painter, rect: Rect, scroll_x: f32) {
+        for (col, x, _) in self.peer_col_layout(rect.width(), scroll_x) {
             txt(
                 p,
                 Pos2::new(rect.left() + x, rect.center().y),
@@ -2576,13 +2554,13 @@ impl App {
         p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, BORDER()));
     }
 
-    fn peer_cells(&self, p: &egui::Painter, row: Rect, peer: &service::Peer) {
+    fn peer_cells(&self, p: &egui::Painter, row: Rect, peer: &service::Peer, scroll_x: f32) {
         let route = if peer.hostname.is_empty() {
             None
         } else {
             self.routes.iter().find(|r| r.hostname == peer.hostname)
         };
-        for (col, x, cw) in self.peer_col_layout(row.width()) {
+        for (col, x, cw) in self.peer_col_layout(row.width(), scroll_x) {
             let pos = row.left() + x;
             let cy = row.center().y;
             // Keep a wider gutter so neighbouring cells never read as one run.
@@ -2660,6 +2638,155 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Member table with a fixed header, its own vertical scroll for the rows,
+    /// and — when the columns cannot all fit — a horizontal scrollbar pinned to
+    /// the bottom of the table viewport, like the old client's table.
+    fn peer_table(&mut self, ui: &mut egui::Ui, id_salt: &str) {
+        let w = ui.available_width();
+        let region_h = (ui.available_height() - 6.0).max(140.0);
+        let (region, _) = ui.allocate_exact_size(Vec2::new(w, region_h), Sense::hover());
+        let header = Rect::from_min_size(region.min, Vec2::new(w, 26.0));
+        let usable = (w - 28.0).max(40.0);
+        let min_total: f32 = self.peer_cols.iter().map(|c| c.min_width()).sum();
+        let need_bar = min_total > usable + 0.5;
+        let bar_h = if need_bar { 14.0 } else { 0.0 };
+        let bar = Rect::from_min_max(
+            Pos2::new(region.left(), region.bottom() - bar_h),
+            Pos2::new(region.right(), region.bottom()),
+        );
+        let list = Rect::from_min_max(
+            Pos2::new(region.left(), header.bottom()),
+            Pos2::new(region.right(), bar.top()),
+        );
+
+        // Shift+wheel and trackpad horizontal swipes slide the row sideways;
+        // plain wheel keeps scrolling the members vertically.
+        if need_bar {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                if list.contains(pos) {
+                    let mut dx = 0.0;
+                    ui.input_mut(|i| {
+                        for ev in &mut i.events {
+                            if let egui::Event::MouseWheel { delta, modifiers, .. } = ev {
+                                if delta.x != 0.0 {
+                                    dx += delta.x;
+                                    delta.x = 0.0;
+                                }
+                                if modifiers.shift && delta.y != 0.0 {
+                                    dx -= delta.y;
+                                    delta.y = 0.0;
+                                }
+                            }
+                        }
+                    });
+                    self.peer_scroll_x += dx;
+                }
+            }
+        }
+        let max_off = (min_total - usable).max(0.0);
+        self.peer_scroll_x = self.peer_scroll_x.clamp(0.0, max_off);
+        let off = self.peer_scroll_x;
+
+        self.peer_table_header(&ui.painter().with_clip_rect(header), header, off);
+
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(list)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("peer-rows", id_salt))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(list.width());
+                        self.peer_rows(ui, off);
+                    });
+            },
+        );
+
+        if need_bar {
+            self.peer_hbar(ui, bar, usable, min_total);
+        }
+    }
+
+    fn peer_rows(&mut self, ui: &mut egui::Ui, scroll_x: f32) {
+        let w = ui.available_width();
+        let p = ui.painter().clone();
+        let idxs = self.visible_peers();
+        let shown = idxs.len();
+        let peers = self.peers.clone();
+        for i in idxs {
+            let peer = &peers[i];
+            let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::click());
+            if resp.hovered() {
+                p.rect_filled(row, CornerRadius::same(8), CARD());
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            self.peer_cells(&p, row, peer, scroll_x);
+            p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
+            if !peer.hostname.is_empty()
+                && (peer.hostname.chars().count() > 16
+                    || peer.tunnel.chars().count() > 9
+                    || peer.version.chars().count() > 9)
+            {
+                resp.on_hover_text(format!(
+                    "成员：{}\nID：et-{}\n虚拟 IPv4：{}\n隧道：{}\n版本：{}\nNAT：{}",
+                    peer.hostname,
+                    peer.id,
+                    if peer.ip.is_empty() { "—" } else { &peer.ip },
+                    if peer.tunnel.is_empty() { "—" } else { &peer.tunnel },
+                    peer.version,
+                    if peer.nat_type.is_empty() { "—" } else { &peer.nat_type },
+                ));
+            }
+            if resp.clicked() {
+                self.selected_peer = Some(i);
+            }
+        }
+
+        if self.status_error.is_none() && (self.peers.is_empty() || shown == 0) {
+            let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
+            let message = if self.peers.is_empty() {
+                "等待内核返回成员数据…"
+            } else if !self.show_public_peers {
+                "仅剩公共节点（已隐藏），点击右侧「显示公共节点」查看"
+            } else {
+                "当前筛选条件下没有成员"
+            };
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, FONT_BASE, DIM());
+        }
+    }
+
+    fn peer_hbar(&mut self, ui: &mut egui::Ui, rect: Rect, usable: f32, min_total: f32) {
+        let max_off = (min_total - usable).max(1.0);
+        let track = Rect::from_center_size(
+            rect.center(),
+            Vec2::new((rect.width() - 28.0).max(1.0), 6.0),
+        );
+        let resp = ui.interact(rect, egui::Id::new("peer-hbar"), Sense::click_and_drag());
+        let thumb_w = (track.width() * (usable / min_total)).clamp(36.0, track.width());
+        let span = (track.width() - thumb_w).max(1.0);
+        if resp.clicked() || resp.dragged() {
+            if let Some(px) = resp.interact_pointer_pos() {
+                let t = ((px.x - track.left() - thumb_w * 0.5) / span).clamp(0.0, 1.0);
+                self.peer_scroll_x = t * max_off;
+            }
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(if resp.dragged() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
+        }
+        let p = ui.painter();
+        p.rect_filled(track, CornerRadius::same(3), tint(12));
+        let tx = track.left() + (self.peer_scroll_x / max_off).clamp(0.0, 1.0) * span;
+        let thumb = Rect::from_min_size(Pos2::new(tx, track.top()), Vec2::new(thumb_w, track.height()));
+        let alpha = if resp.hovered() || resp.dragged() { 55 } else { 34 };
+        p.rect_filled(thumb, CornerRadius::same(3), tint(alpha));
     }
 
     fn peer_cols_toggle(&mut self, ui: &mut egui::Ui, left_x: f32, center_y: f32) {
@@ -2784,49 +2911,7 @@ impl App {
             txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, format!("内核数据暂不可用：{err}"), FONT_BASE, WARN());
         }
 
-        let (th, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
-        self.peer_table_header(&p, th);
-
-        let idxs = self.visible_peers();
-        let shown = idxs.len();
-        let peers = self.peers.clone();
-        for i in idxs {
-            let peer = &peers[i];
-            let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::click());
-            if resp.hovered() {
-                p.rect_filled(row, CornerRadius::same(8), CARD());
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            self.peer_cells(&p, row, peer);
-            p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
-            if !peer.hostname.is_empty()
-                && (peer.hostname.chars().count() > 16
-                    || peer.tunnel.chars().count() > 9
-                    || peer.version.chars().count() > 9)
-            {
-                resp.on_hover_text(format!(
-                    "成员：{}\nID：et-{}\n虚拟 IPv4：{}\n隧道：{}\n版本：{}\nNAT：{}",
-                    peer.hostname,
-                    peer.id,
-                    if peer.ip.is_empty() { "—" } else { &peer.ip },
-                    if peer.tunnel.is_empty() { "—" } else { &peer.tunnel },
-                    peer.version,
-                    if peer.nat_type.is_empty() { "—" } else { &peer.nat_type },
-                ));
-            }
-        }
-
-        if self.status_error.is_none() && (self.peers.is_empty() || shown == 0) {
-            let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            let message = if self.peers.is_empty() {
-                "等待内核返回成员数据…"
-            } else if !self.show_public_peers {
-                "仅剩公共节点（已隐藏），点击右侧「显示公共节点」查看"
-            } else {
-                "当前筛选条件下没有成员"
-            };
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, FONT_BASE, DIM());
-        }
+        self.peer_table(ui, "peers");
     }
 
     fn routes_tab(&mut self, ui: &mut egui::Ui) {
@@ -4627,23 +4712,32 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ui, |ui| {
             self.topbar(ui);
-            ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let full_w = ui.available_width();
-                    ui.set_width(full_w);
-                    ui.add_space(6.0);
-                    match self.tab {
-                        Tab::Status => self.status_tab(ui),
-                        Tab::Traffic => self.traffic_tab(ui),
-                        Tab::Peers => self.peers_tab(ui),
-                        Tab::Routes => self.routes_tab(ui),
-                        Tab::Config => self.config_tab(ui),
-                        Tab::Logs => self.logs_tab(ui),
-                        Tab::Settings => self.settings_tab(ui),
-                    }
-                    ui.add_space(24.0);
-                });
+            let full_w = ui.available_width();
+            ui.set_width(full_w);
+            ui.add_space(6.0);
+            match self.tab {
+                // The member table owns its scrolling (fixed header + pinned
+                // horizontal bar), so these tabs skip the page-level scroll.
+                Tab::Status => self.status_tab(ui),
+                Tab::Peers => self.peers_tab(ui),
+                _ => {
+                    ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let full_w = ui.available_width();
+                            ui.set_width(full_w);
+                            match self.tab {
+                                Tab::Traffic => self.traffic_tab(ui),
+                                Tab::Routes => self.routes_tab(ui),
+                                Tab::Config => self.config_tab(ui),
+                                Tab::Logs => self.logs_tab(ui),
+                                Tab::Settings => self.settings_tab(ui),
+                                Tab::Status | Tab::Peers => {}
+                            }
+                            ui.add_space(24.0);
+                        });
+                }
+            }
         });
 
         let ctx = ui.ctx().clone();
