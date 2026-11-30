@@ -318,7 +318,12 @@ fn try_replace(target: &Path, new_exe: &Path) -> std::io::Result<()> {
     let _ = std::fs::remove_file(&backup);
     std::fs::rename(target, &backup)?;
     match std::fs::copy(new_exe, target) {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            // The backup is only needed until the copy lands; a failed delete
+            // just leaves an inert extra file next to the program.
+            let _ = std::fs::remove_file(&backup);
+            Ok(())
+        }
         Err(e) => {
             let _ = std::fs::rename(&backup, target);
             Err(e)
