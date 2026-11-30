@@ -2681,24 +2681,30 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("数据列").size(FONT_SM).color(DIM()));
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    for col in PeerCol::ALL {
-                        let mut on = cols.contains(&col);
-                        if ui
-                            .checkbox(&mut on, RichText::new(col.label()).size(FONT_SM))
-                            .changed()
-                        {
-                            if on {
-                                cols.push(col);
-                            } else if cols.len() > 1 {
-                                cols.retain(|c| *c != col);
-                            } else {
-                                removed_last = true;
+                ui.add_space(6.0);
+                egui::Grid::new("peer-cols-grid")
+                    .num_columns(5)
+                    .spacing(Vec2::new(28.0, 10.0))
+                    .show(ui, |ui| {
+                        for (i, col) in PeerCol::ALL.into_iter().enumerate() {
+                            let mut on = cols.contains(&col);
+                            if ui
+                                .checkbox(&mut on, RichText::new(col.label()).size(FONT_BASE))
+                                .changed()
+                            {
+                                if on {
+                                    cols.push(col);
+                                } else if cols.len() > 1 {
+                                    cols.retain(|c| *c != col);
+                                } else {
+                                    removed_last = true;
+                                }
+                            }
+                            if (i + 1) % 5 == 0 {
+                                ui.end_row();
                             }
                         }
-                    }
-                });
+                    });
             });
         if removed_last {
             self.toast(ui.ctx(), "至少保留一列", false);
