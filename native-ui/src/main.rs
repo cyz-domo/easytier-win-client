@@ -194,55 +194,87 @@ impl LogFilter {
     }
 }
 
+/// One timestamped log record. Continuation lines (multi-line anyhow/panic
+/// dumps, raw TOML dumps, pretty-printed debug values) have no timestamp of
+/// their own and belong to the record above them; the record carries one
+/// time and one level so filtering and copying keep whole segments.
 #[derive(Clone, PartialEq, Eq)]
-struct LogLine {
+struct LogEntry {
     time: String,
     level: String,
-    text: String,
+    lines: Vec<String>,
 }
 
 const LOG_CAP: usize = 2000;
+/// Width of the time + level columns, reused to indent continuation lines.
+const LOG_INDENT: &str = "                  ";
 
-fn classify_log(line: &str) -> LogLine {
-    let trimmed = line.trim();
-    let mut parts = trimmed.splitn(3, char::is_whitespace);
-    if let (Some(stamp), Some(level), Some(rest)) = (parts.next(), parts.next(), parts.next()) {
-        if stamp.len() >= 19 && stamp.contains(['T', '-']) && level.chars().all(|c| c.is_ascii_uppercase()) {
-            let time = local_hms(stamp).unwrap_or_else(|| {
-                stamp.get(11..19).unwrap_or(stamp).to_owned()
-            });
-            let mut level = level.to_owned();
-            if level == "INFO" && looks_like_error(rest) {
-                level = "ERROR".to_owned();
-            }
-            let level = if level == "TRACE" {
-                "DEBUG".to_owned()
-            } else {
-                level
-            };
-            return LogLine {
-                time,
-                level,
-                text: rest.trim().to_owned(),
-            };
-        }
+fn classify_log_head(line: &str) -> Option<(String, String, String)> {
+    let mut parts = line.splitn(3, char::is_whitespace);
+    let stamp = parts.next()?;
+    let level = parts.next()?;
+    let rest = parts.next()?;
+    if stamp.len() < 19
+        || !stamp.contains(['T', '-'])
+        || level.is_empty()
+        || !level.chars().all(|c| c.is_ascii_uppercase())
+    {
+        return None;
     }
-    let level = if looks_like_error(trimmed) {
-        "ERROR"
-    } else if trimmed.to_lowercase().contains("warn") {
-        "WARN"
+    let time = local_hms(stamp).unwrap_or_else(|| stamp.get(11..19).unwrap_or(stamp).to_owned());
+    let mut level = level.to_owned();
+    if level == "INFO" && looks_like_error(rest) {
+        level = "ERROR".to_owned();
+    }
+    let level = if level == "TRACE" {
+        "DEBUG".to_owned()
     } else {
-        ""
+        level
     };
-    LogLine {
-        time: String::new(),
-        level: level.to_owned(),
-        text: trimmed.to_owned(),
+    Some((time, level, rest.trim().to_owned()))
+}
+
+fn guess_level(text: &str) -> String {
+    if looks_like_error(text) {
+        "ERROR".to_owned()
+    } else if text.to_lowercase().contains("warn") {
+        "WARN".to_owned()
+    } else {
+        String::new()
     }
 }
 
-fn is_continuation(line: &str) -> bool {
-    line.starts_with(' ') || line.starts_with('\t')
+fn classify_logs(lines: &[String]) -> Vec<LogEntry> {
+    let mut out: Vec<LogEntry> = Vec::new();
+    for raw in lines {
+        let line = raw.trim_end();
+        match classify_log_head(line) {
+            Some((time, level, text)) => out.push(LogEntry {
+                time,
+                level,
+                lines: vec![text],
+            }),
+            None => {
+                let text = line.trim_start().to_owned();
+                match out.last_mut() {
+                    // Continuations stay part of the previous record even when
+                    // they start at column 0 (e.g. the closing ")" of a dump).
+                    Some(last) => last.lines.push(text),
+                    // The tail can start mid-record after truncation; keep the
+                    // orphan lines visible as their own segment.
+                    None => {
+                        let level = guess_level(line);
+                        out.push(LogEntry {
+                            time: String::new(),
+                            level,
+                            lines: vec![text],
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn local_hms(stamp: &str) -> Option<String> {
@@ -686,7 +718,7 @@ struct App {
     session_tx: f64,
     last_counters: Option<(f64, f64, Instant)>,
     prev_running: bool,
-    logs: Vec<LogLine>,
+    logs: Vec<LogEntry>,
     log_filter: LogFilter,
     toast: Option<(String, f64, bool)>,
     busy: Option<&'static str>,
@@ -1176,43 +1208,27 @@ impl App {
         self.toast(ctx, "已恢复为服务端保存的配置", true);
     }
 
-    /// Multi-line records (e.g. anyhow/panic dumps) continue on indented
-    /// lines with no timestamp of their own; they inherit the time and level
-    /// of the record they belong to so the log stays readable when filtered.
-    fn classify_logs(&self, lines: &[String]) -> Vec<LogLine> {
-        let mut last_time = self.logs.last().map(|l| l.time.clone()).unwrap_or_default();
-        let mut last_level = self.logs.last().map(|l| l.level.clone()).unwrap_or_default();
-        let mut out = Vec::with_capacity(lines.len());
-        for raw in lines {
-            let mut line = classify_log(raw);
-            if line.time.is_empty() && !last_time.is_empty() && is_continuation(raw) {
-                line.time = last_time.clone();
-                if line.level.is_empty() {
-                    line.level = last_level.clone();
-                }
-            } else if line.time.is_empty() {
-                last_time.clear();
-                last_level.clear();
-            } else {
-                last_time = line.time.clone();
-                last_level = line.level.clone();
-            }
-            out.push(line);
-        }
-        out
-    }
-
-    fn merge_logs(&mut self, incoming: Vec<LogLine>) {
+    fn merge_logs(&mut self, incoming: Vec<LogEntry>) {
         if incoming.is_empty() {
             return;
         }
-        let mut start = 0;
-        if let Some(last) = self.logs.last() {
-            if let Some(pos) = incoming.iter().rposition(|line| line == last) {
-                start = pos + 1;
+        if self.logs.is_empty() {
+            self.logs = incoming;
+        } else {
+            // The last buffered record may still be growing (the file tail can
+            // end mid-record), so match records by their head line and take
+            // the fresher copy from the incoming batch.
+            let same_head = |a: &LogEntry, b: &LogEntry| {
+                a.time == b.time && a.level == b.level && a.lines.first() == b.lines.first()
+            };
+            let last = self.logs.last().expect("logs is not empty");
+            if let Some(pos) = incoming.iter().rposition(|entry| same_head(last, entry)) {
+                self.logs.pop();
+                self.logs.extend_from_slice(&incoming[pos..]);
+            } else {
+                self.logs.extend_from_slice(&incoming);
             }
         }
-        self.logs.extend_from_slice(&incoming[start..]);
         if self.logs.len() > LOG_CAP {
             let drop = self.logs.len() - LOG_CAP;
             self.logs.drain(..drop);
@@ -1867,7 +1883,7 @@ impl App {
                     if Some(instance_id.as_str()) != self.active.as_deref() {
                         continue;
                     }
-                    let incoming = self.classify_logs(&lines);
+                    let incoming = classify_logs(&lines);
                     self.merge_logs(incoming);
                 }
                 service::Event::Action(result) => {
@@ -3968,40 +3984,44 @@ impl App {
         let mut text = String::new();
         let mut job = egui::text::LayoutJob::default();
         let mut shown = 0usize;
-        for line in self.logs.iter().filter(|l| self.log_filter.matches(&l.level)) {
-            let lc = match line.level.as_str() {
+        for entry in self.logs.iter().filter(|e| self.log_filter.matches(&e.level)) {
+            let lc = match entry.level.as_str() {
                 "INFO" => RX(),
                 "WARN" => WARN(),
                 "ERROR" => ERR(),
                 "DEBUG" => DIM(),
                 _ => MUTED(),
             };
-            let time = if line.time.is_empty() {
+            let time = if entry.time.is_empty() {
                 "        "
             } else {
-                line.time.as_str()
+                entry.time.as_str()
+            };
+            let level_col = if entry.level.is_empty() {
+                "       ".to_owned()
+            } else {
+                format!(" {:<5} ", entry.level)
             };
             job.append(time, 0.0, mono(DIM(), Color32::TRANSPARENT));
             job.append("  ", 0.0, mono(DIM(), Color32::TRANSPARENT));
-            if line.level.is_empty() {
-                job.append("       ", 0.0, mono(DIM(), Color32::TRANSPARENT));
-            } else {
-                job.append(
-                    &format!(" {:<5} ", line.level),
-                    0.0,
-                    mono(lc, lc.gamma_multiply(0.12)),
-                );
-            }
+            job.append(&level_col, 0.0, mono(lc, lc.gamma_multiply(0.12)));
             job.append(" ", 0.0, mono(DIM(), Color32::TRANSPARENT));
-            job.append(&line.text, 0.0, mono(TEXT(), Color32::TRANSPARENT));
+            job.append(&entry.lines[0], 0.0, mono(TEXT(), Color32::TRANSPARENT));
             job.append("\n", 0.0, mono(TEXT(), Color32::TRANSPARENT));
-            let level = format!("{:<5}", line.level);
             text.push_str(time);
             text.push_str("  ");
-            text.push_str(&level);
+            text.push_str(&level_col);
             text.push(' ');
-            text.push_str(&line.text);
+            text.push_str(&entry.lines[0]);
             text.push('\n');
+            for cont in &entry.lines[1..] {
+                job.append(LOG_INDENT, 0.0, mono(DIM(), Color32::TRANSPARENT));
+                job.append(cont, 0.0, mono(TEXT(), Color32::TRANSPARENT));
+                job.append("\n", 0.0, mono(TEXT(), Color32::TRANSPARENT));
+                text.push_str(LOG_INDENT);
+                text.push_str(cont);
+                text.push('\n');
+            }
             shown += 1;
         }
         let mut copy_logs = false;

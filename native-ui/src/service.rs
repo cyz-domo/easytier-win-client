@@ -357,9 +357,14 @@ fn run(ctx: egui::Context, action_rx: Receiver<Action>, event_tx: Sender<Event>)
                             pipe_request("get_network_logs", &json!({ "instance_id": inst.id }))
                         {
                             let text = data.get("text").and_then(Value::as_str).unwrap_or("");
+                            // The service tags stderr lines with "[stderr] "; the
+                            // UI parses the core's own timestamp/level format.
                             let lines: Vec<String> = text
                                 .lines()
-                                .map(|l| l.trim_end().to_owned())
+                                .map(|l| {
+                                    let line = l.trim_end();
+                                    line.strip_prefix("[stderr] ").unwrap_or(line).to_owned()
+                                })
                                 .filter(|l| !l.is_empty())
                                 .collect();
                             let tail = if lines.len() > 400 {
