@@ -2807,21 +2807,17 @@ impl App {
         let Some(rx) = self.backup_rx.as_ref() else {
             return;
         };
-        let mut msg = None;
-        match rx.try_recv() {
-            Ok(m) => msg = Some(m),
+        let msg = match rx.try_recv() {
+            Ok(m) => m,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.backup_rx = None;
                 self.backup_busy = false;
                 return;
             }
-        }
+        };
         self.backup_rx = None;
         self.backup_busy = false;
-        let Some(msg) = msg else {
-            return;
-        };
         match msg {
             BackupMsg::BackedUp(Ok(out)) => {
                 if let Some(id) = out.new_gist_id {
@@ -2945,7 +2941,10 @@ impl App {
                     "rpc_whitelist_cidrs": item.whitelist,
                     "console_log_level": item.console_log_level,
                 });
-                let _ = self.actions.send(service::Action::Sync { payload: sync_payload });
+                let _ = self.actions.send(service::Action::Sync {
+                    payload: sync_payload,
+                    label: "恢复配置",
+                });
                 updated += 1;
             } else {
                 let id = if item.id.trim().is_empty() {
