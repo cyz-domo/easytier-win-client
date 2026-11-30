@@ -2943,7 +2943,7 @@ impl App {
                 });
                 let _ = self.actions.send(service::Action::Sync {
                     payload: sync_payload,
-                    label: "恢复配置",
+                    label: "恢复配置".to_owned(),
                 });
                 updated += 1;
             } else {
