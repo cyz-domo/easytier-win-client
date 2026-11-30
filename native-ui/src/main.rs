@@ -2278,7 +2278,7 @@ impl App {
                         && !self.backup_cfg.passphrase.trim().is_empty()
                         && matches!(
                             result.label.as_str(),
-                            "保存配置" | "新建实例" | "删除实例"
+                            "保存配置" | "新建网络" | "删除网络"
                         )
                     {
                         self.auto_backup_due = Some(Instant::now() + Duration::from_secs(3));
