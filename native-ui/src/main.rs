@@ -891,7 +891,7 @@ impl App {
             egui::TextureOptions::LINEAR,
         );
         let (actions, events) = service::spawn(cc.egui_ctx.clone());
-        let app = Self {
+        let mut app = Self {
             tab: Tab::Status,
             search: String::new(),
             peer_query: String::new(),
@@ -1004,7 +1004,7 @@ impl App {
         }
         self.active = Some(id.clone());
         settings::write_active_id(&id);
-        let _ = self.actions.send(service::Action::SetActive(id));
+        let _ = self.actions.send(service::Action::SetActive(id.clone()));
         self.peers.clear();
         self.node = None;
         self.routes.clear();
