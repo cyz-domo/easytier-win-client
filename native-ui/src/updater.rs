@@ -12,10 +12,8 @@ use sha2::{Digest, Sha256};
 
 use crate::settings;
 
-const REPO: &str = "cyz-domo/easytier-win-client";
-const RELEASES_URL: &str =
-    "https://api.github.com/repos/cyz-domo/easytier-win-client/releases?per_page=50";
-const MANIFEST_NAME: &str = "latest-native.json";
+const LATEST_MANIFEST_URL: &str =
+    "https://github.com/cyz-domo/easytier-win-client/releases/latest/download/latest-native.json";
 
 pub const ARCH: &str = if cfg!(target_arch = "aarch64") {
     "arm64"
@@ -69,52 +67,30 @@ fn format_api_error(err: ureq::Error) -> String {
 pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
     let proxy = resolve_proxy(proxy);
     let agent = settings::build_agent(&proxy)?;
-    let releases_url = settings::build_url(&proxy, RELEASES_URL);
-    let body = agent
-        .get(&releases_url)
+    let manifest_url = settings::build_url(&proxy, LATEST_MANIFEST_URL);
+    let manifest_body = agent
+        .get(&manifest_url)
         .set("User-Agent", "easytier-native-client")
-        .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(format_api_error)?
         .into_string()
         .map_err(|_| {
-            crate::i18n::t("读取版本列表失败", "Failed to read release list").to_owned()
+            crate::i18n::t("读取更新清单失败", "Failed to read update manifest").to_owned()
         })?;
-    let releases: Vec<Value> =
-        serde_json::from_str(&body).map_err(|e| format!("解析版本列表失败：{e}"))?;
-    let Some(release) = releases.iter().find(|r| {
-        r.get("draft").and_then(Value::as_bool) != Some(true)
-            && r.get("tag_name")
-                .and_then(Value::as_str)
-                .map(|t| t.starts_with("native-v"))
-                .unwrap_or(false)
-    }) else {
-        return Ok(None);
+    let manifest: Value = serde_json::from_str(&manifest_body).map_err(|_| {
+        crate::i18n::t("解析更新清单失败", "Failed to parse update manifest").to_owned()
+    })?;
+    let tag = text(&manifest, "tag");
+    let manifest_version = text(&manifest, "version");
+    let version = if !manifest_version.is_empty() {
+        manifest_version
+    } else {
+        tag.trim_start_matches("native-v").to_owned()
     };
-    let tag = text(release, "tag_name");
-    let version = tag.trim_start_matches("native-v").to_owned();
-    if !is_newer(&version, current_version()) {
+    if version.is_empty() || !is_newer(&version, current_version()) {
         return Ok(None);
     }
 
-    let manifest_url = release
-        .get("assets")
-        .and_then(Value::as_array)
-        .and_then(|assets| assets.iter().find(|a| text(a, "name") == MANIFEST_NAME))
-        .map(|a| text(a, "browser_download_url"))
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| {
-            format!("https://github.com/{REPO}/releases/download/{tag}/{MANIFEST_NAME}")
-        });
-    let manifest_body = agent
-        .get(&settings::build_url(&proxy, &manifest_url))
-        .set("User-Agent", "easytier-native-client")
-        .call()
-        .map_err(|e| format!("读取更新清单失败：{e}"))?
-        .into_string()
-        .map_err(|e| format!("读取更新清单失败：{e}"))?;
-    let manifest: Value =
-        serde_json::from_str(&manifest_body).map_err(|e| format!("解析更新清单失败：{e}"))?;
     let asset = manifest
         .get("assets")
         .and_then(|assets| assets.get(ARCH))
@@ -127,14 +103,13 @@ pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("更新清单缺少有效的 SHA-256 校验值".to_owned());
     }
-    let manifest_version = text(&manifest, "version");
     Ok(Some(Offer {
-        version: if manifest_version.is_empty() {
-            version
+        version,
+        tag: if tag.is_empty() {
+            format!("native-v{}", current_version())
         } else {
-            manifest_version
+            tag
         },
-        tag,
         notes: text(&manifest, "notes"),
         url,
         sha256,
