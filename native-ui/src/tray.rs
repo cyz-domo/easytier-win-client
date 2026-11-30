@@ -167,14 +167,14 @@ fn refresh(menu: &mut TrayMenu) {
             None => (
                 "EasyTier · 未选择网络".to_owned(),
                 "EasyTier · 原生客户端".to_owned(),
-                "启动当前网络".to_owned(),
+                "启动当前网络",
                 false,
             ),
         },
         Err(_) => (
             "EasyTier · 后台服务未运行".to_owned(),
             "EasyTier · 后台服务未运行".to_owned(),
-            "启动当前网络".to_owned(),
+            "启动当前网络",
             false,
         ),
     };
