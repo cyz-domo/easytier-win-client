@@ -39,7 +39,7 @@ pub enum Channel {
 impl Channel {
     pub fn label(self) -> &'static str {
         match self {
-            Channel::Local => "本地加密文件",
+            Channel::Local => crate::i18n::t("本地加密文件", "Local File"),
             Channel::WebDav => "WebDAV",
             Channel::Gist => "GitHub Gist",
         }

@@ -63,11 +63,11 @@ impl Instance {
 
     pub fn status_label(&self) -> &'static str {
         match self.observed.as_str() {
-            "running" => "在线",
-            "starting" => "启动中",
-            "stopping" => "停止中",
-            "failed" => "启动失败",
-            _ => "未运行",
+            "running" => crate::i18n::t("在线", "Online"),
+            "starting" => crate::i18n::t("启动中", "Starting"),
+            "stopping" => crate::i18n::t("停止中", "Stopping"),
+            "failed" => crate::i18n::t("启动失败", "Failed"),
+            _ => crate::i18n::t("未运行", "Stopped"),
         }
     }
 }

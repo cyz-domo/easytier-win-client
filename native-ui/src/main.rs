@@ -210,20 +210,20 @@ impl PeerCol {
 
     fn label(self) -> &'static str {
         match self {
-            PeerCol::Hostname => "成员",
-            PeerCol::Ipv4 => "虚拟 IPv4",
-            PeerCol::Cidr => "网段",
-            PeerCol::Cost => "连接",
-            PeerCol::Proto => "隧道",
-            PeerCol::Latency => "延迟",
-            PeerCol::Loss => "丢包",
-            PeerCol::Tx => "上传",
-            PeerCol::Rx => "下载",
-            PeerCol::Nat => "NAT 类型",
-            PeerCol::Version => "版本",
-            PeerCol::NodeId => "节点 ID",
-            PeerCol::Relay => "中继",
-            PeerCol::Routes => "子网路由",
+            PeerCol::Hostname => i18n::t("成员", "Member"),
+            PeerCol::Ipv4 => i18n::t("虚拟 IPv4", "Virtual IPv4"),
+            PeerCol::Cidr => i18n::t("网段", "Subnet"),
+            PeerCol::Cost => i18n::t("连接", "Route"),
+            PeerCol::Proto => i18n::t("隧道", "Tunnel"),
+            PeerCol::Latency => i18n::t("延迟", "Latency"),
+            PeerCol::Loss => i18n::t("丢包", "Loss"),
+            PeerCol::Tx => i18n::t("上传", "Upload"),
+            PeerCol::Rx => i18n::t("下载", "Download"),
+            PeerCol::Nat => i18n::t("NAT 类型", "NAT Type"),
+            PeerCol::Version => i18n::t("版本", "Version"),
+            PeerCol::NodeId => i18n::t("节点 ID", "Node ID"),
+            PeerCol::Relay => i18n::t("中继", "Relay"),
+            PeerCol::Routes => i18n::t("子网路由", "Subnets"),
         }
     }
 
@@ -2349,17 +2349,17 @@ impl App {
 
     fn status_text(&self) -> (&'static str, Color32) {
         if self.service_error.is_some() {
-            return ("后台服务不可用", ERR());
+            return (i18n::t("后台服务不可用", "Service unavailable"), ERR());
         }
         let Some(inst) = self.active_instance() else {
-            return ("未选择网络", MUTED());
+            return (i18n::t("未选择网络", "No network selected"), MUTED());
         };
         match inst.observed.as_str() {
-            "running" => ("已连接", OK()),
-            "starting" => ("启动中", WARN()),
-            "stopping" => ("停止中", WARN()),
-            "failed" => ("启动失败", ERR()),
-            _ => ("未运行", MUTED()),
+            "running" => (i18n::t("已连接", "Connected"), OK()),
+            "starting" => (i18n::t("启动中", "Starting"), WARN()),
+            "stopping" => (i18n::t("停止中", "Stopping"), WARN()),
+            "failed" => (i18n::t("启动失败", "Failed"), ERR()),
+            _ => (i18n::t("未运行", "Stopped"), MUTED()),
         }
     }
 
@@ -2529,14 +2529,18 @@ impl App {
         let (row, _) = ui.allocate_exact_size(Vec2::new(w, CONTROL_H), Sense::hover());
         let bw = (w - 16.0) / 3.0;
         let has_active = self.active_instance().is_some();
-        let actions = [("新建网络", true), ("克隆当前网络", has_active), ("刷新实例列表", true)];
+        let actions = [
+            (i18n::t("新建网络", "New Network"), true),
+            (i18n::t("克隆当前网络", "Clone Network"), has_active),
+            (i18n::t("刷新实例列表", "Refresh"), true),
+        ];
         for (i, (tip, enabled)) in actions.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(row.left() + i as f32 * (bw + 8.0), row.top()), Vec2::new(bw, CONTROL_H));
             let resp = ui.interact(r, egui::Id::new(("sidebar-action", i)), if *enabled { Sense::click() } else { Sense::hover() });
             let resp = if *enabled {
                 resp.on_hover_text(*tip)
             } else {
-                resp.on_hover_text("先选择一个网络")
+                resp.on_hover_text(i18n::t("先选择一个网络", "Select a network first"))
             };
             let hovered = resp.hovered() && *enabled;
             let fill = if hovered { CARD_HI() } else { CARD() };
@@ -2572,11 +2576,11 @@ impl App {
         let rows = if self.font_loaded { 1.0 } else { 2.0 };
         let (foot, _) = ui.allocate_exact_size(Vec2::new(w, 16.0 + rows * 16.0), Sense::hover());
         let (foot_text, foot_color) = if let Some(err) = &self.service_error {
-            (format!("服务不可用 · {}", truncate(err, 24)), ERR())
+            (format!("{} · {}", i18n::t("服务不可用", "Service offline"), truncate(err, 24)), ERR())
         } else if self.service_running {
-            ("已连接后台服务".to_owned(), OK())
+            (i18n::t("已连接后台服务", "Service connected").to_owned(), OK())
         } else {
-            ("正在连接后台服务…".to_owned(), DIM())
+            (i18n::t("正在连接后台服务…", "Connecting to service…").to_owned(), DIM())
         };
         txt(&p, Pos2::new(foot.left() + 2.0, foot.top()), Align2::LEFT_TOP, foot_text, FONT_SM, foot_color);
         if !self.font_loaded {
@@ -3505,15 +3509,29 @@ impl App {
             let extra = if node_version.is_empty() {
                 String::new()
             } else {
-                format!(" · 内核 {node_version}")
+                format!(" · {} {node_version}", i18n::t("内核", "Core"))
             };
-            format!("{status} · {} 台设备在线{extra}", self.peers.len())
+            if i18n::is_en() {
+                format!("{status} · {} peers online{extra}", self.peers.len())
+            } else {
+                format!("{status} · {} 台设备在线{extra}", self.peers.len())
+            }
         } else {
-            format!("{status} · 启动网络后即可加入 EasyTier 虚拟局域网")
+            format!(
+                "{status} · {}",
+                i18n::t(
+                    "启动网络后即可加入 EasyTier 虚拟局域网",
+                    "Start network to join the EasyTier virtual LAN"
+                )
+            )
         };
         txt(&p, Pos2::new(text_x, hero.top() + 45.0), Align2::LEFT_TOP, line, FONT_SM, MUTED());
 
-        let dhcp_label = if self.config.dhcp { "DHCP 自动分配" } else { "固定虚拟地址" };
+        let dhcp_label = if self.config.dhcp {
+            i18n::t("DHCP 自动分配", "DHCP Auto")
+        } else {
+            i18n::t("固定虚拟地址", "Static IPv4")
+        };
         let mut px = text_x;
         px += pill(
             &p,
@@ -3523,7 +3541,14 @@ impl App {
             if self.config.dhcp { OK() } else { WARN() },
             if self.config.dhcp { OK() } else { WARN() }.gamma_multiply(0.14),
         ) + 6.0;
-        let _ = pill(&p, Pos2::new(px, hero.bottom() - 28.0), 20.0, "TUN 模式", RX(), RX().gamma_multiply(0.14));
+        let _ = pill(
+            &p,
+            Pos2::new(px, hero.bottom() - 28.0),
+            20.0,
+            i18n::t("TUN 模式", "TUN Mode"),
+            RX(),
+            RX().gamma_multiply(0.14),
+        );
 
         // Right: Interactive Virtual IPv4 Copy Box
         let ip_display = if ip_clean.is_empty() { "—".to_owned() } else { ip_clean.clone() };
@@ -3535,9 +3560,9 @@ impl App {
         let ip_sense = if ip_clean.is_empty() { Sense::hover() } else { Sense::click() };
         let ip_resp = ui.interact(ip_box, egui::Id::new("copy-ip-hero"), ip_sense).on_hover_text(
             if ip_clean.is_empty() {
-                "启动网络后显示虚拟 IP"
+                i18n::t("启动网络后显示虚拟 IP", "Virtual IP appears after starting")
             } else {
-                "点击复制本机虚拟 IPv4"
+                i18n::t("点击复制本机虚拟 IPv4", "Click to copy local virtual IPv4")
             },
         );
         let ip_hovered = ip_resp.hovered() && !ip_clean.is_empty();
@@ -3555,7 +3580,7 @@ impl App {
             Stroke::new(1.0, if ip_hovered { ACCENT().gamma_multiply(0.75) } else { BORDER() }),
             StrokeKind::Inside,
         );
-        txt(&p, Pos2::new(ip_box.left() + 12.0, ip_box.top() + 9.0), Align2::LEFT_TOP, "本机虚拟 IPv4", FONT_XS, DIM());
+        txt(&p, Pos2::new(ip_box.left() + 12.0, ip_box.top() + 9.0), Align2::LEFT_TOP, i18n::t("本机虚拟 IPv4", "Local Virtual IPv4"), FONT_XS, DIM());
         mono(&p, Pos2::new(ip_box.left() + 12.0, ip_box.bottom() - 9.0), Align2::LEFT_BOTTOM, &ip_display, FONT_LG, if ip_clean.is_empty() { DIM() } else { TEXT() });
         if !ip_clean.is_empty() {
             let copy_r = Rect::from_center_size(Pos2::new(ip_box.right() - 18.0, ip_box.center().y), Vec2::splat(15.0));
@@ -3622,16 +3647,17 @@ impl App {
 
         ui.add_space(18.0);
         let (shead, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
-        txt_bold(&p, Pos2::new(shead.left(), shead.center().y), Align2::LEFT_CENTER, "组网成员", FONT_LG, TEXT());
+        let peers_heading = i18n::t("组网成员", "Network Peers");
+        txt_bold(&p, Pos2::new(shead.left(), shead.center().y), Align2::LEFT_CENTER, peers_heading, FONT_LG, TEXT());
         let n_label = format!("{}", self.visible_peers().len());
-        let nx = shead.left() + text_w("组网成员", FONT_LG) + 8.0;
+        let nx = shead.left() + text_w(peers_heading, FONT_LG) + 8.0;
         let nw = text_w(&n_label, FONT_SM) + 12.0;
         p.rect_filled(Rect::from_min_size(Pos2::new(nx, shead.center().y - 9.0), Vec2::new(nw, 18.0)), CornerRadius::same(9), CARD_HI());
         txt(&p, Pos2::new(nx + nw / 2.0, shead.center().y), Align2::CENTER_CENTER, &n_label, FONT_SM, MUTED());
 
         let box_w = 200.0;
         let box_r = Rect::from_min_size(Pos2::new(shead.right() - box_w, shead.center().y - 14.0), Vec2::new(box_w, 28.0));
-        ui.put(box_r, egui::TextEdit::singleline(&mut self.peer_query).hint_text("搜索成员 / IP"));
+        ui.put(box_r, egui::TextEdit::singleline(&mut self.peer_query).hint_text(i18n::t("搜索成员 / IP", "Search peers / IP")));
         self.public_peer_toggle(ui, box_r.left() - 10.0, shead.center().y);
         self.peer_cols_toggle(ui, nx + nw + 10.0, shead.center().y);
 
@@ -3957,7 +3983,11 @@ impl App {
     }
 
     fn peer_cols_toggle(&mut self, ui: &mut egui::Ui, left_x: f32, center_y: f32) {
-        let label = if self.show_peer_cols { "收起列设置" } else { "显示设置" };
+        let label = if self.show_peer_cols {
+            i18n::t("收起列设置", "Hide Columns")
+        } else {
+            i18n::t("显示设置", "Columns")
+        };
         let tw = text_w(label, FONT_SM) + 12.0;
         let r = Rect::from_min_size(Pos2::new(left_x, center_y - 12.0), Vec2::new(tw, 24.0));
         let resp = ui.put(
@@ -3982,7 +4012,7 @@ impl App {
             .inner_margin(egui::Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("数据列").size(FONT_SM).color(DIM()));
+                ui.label(RichText::new(i18n::t("数据列", "Columns")).size(FONT_SM).color(DIM()));
                 ui.add_space(6.0);
                 egui::Grid::new("peer-cols-grid")
                     .num_columns(5)
@@ -4026,9 +4056,9 @@ impl App {
             return;
         }
         let label = if self.show_public_peers {
-            format!("隐藏公共节点 ({n})")
+            format!("{} ({n})", i18n::t("隐藏公共节点", "Hide Public"))
         } else {
-            format!("显示公共节点 ({n})")
+            format!("{} ({n})", i18n::t("显示公共节点", "Show Public"))
         };
         let tw = text_w(&label, FONT_SM) + 14.0;
         let r = Rect::from_min_size(Pos2::new(right_x - tw, center_y - 12.0), Vec2::new(tw, 24.0));
@@ -4050,16 +4080,17 @@ impl App {
         let running = self.active_running();
 
         let (head, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
-        txt(&p, Pos2::new(head.left() + 2.0, head.center().y), Align2::LEFT_CENTER, "组网成员", 15.0, TEXT());
+        let peers_title = i18n::t("组网成员", "Network Peers");
+        txt_bold(&p, Pos2::new(head.left() + 2.0, head.center().y), Align2::LEFT_CENTER, peers_title, FONT_LG, TEXT());
         let count_label = self.peers.len().to_string();
-        let nx = head.left() + 2.0 + text_w("组网成员", FONT_LG) + 8.0;
+        let nx = head.left() + 2.0 + text_w(peers_title, FONT_LG) + 8.0;
         let nw = text_w(&count_label, FONT_SM) + 12.0;
         p.rect_filled(Rect::from_min_size(Pos2::new(nx, head.center().y - 9.0), Vec2::new(nw, 18.0)), CornerRadius::same(9), CARD_HI());
         txt(&p, Pos2::new(nx + nw / 2.0, head.center().y), Align2::CENTER_CENTER, &count_label, FONT_SM, MUTED());
 
         let box_w = 220.0;
         let box_r = Rect::from_min_size(Pos2::new(head.right() - box_w, head.center().y - 14.0), Vec2::new(box_w, 28.0));
-        ui.put(box_r, egui::TextEdit::singleline(&mut self.peer_query).hint_text("搜索成员 / IP / 节点 ID"));
+        ui.put(box_r, egui::TextEdit::singleline(&mut self.peer_query).hint_text(i18n::t("搜索成员 / IP / 节点 ID", "Search peers / IP / ID")));
         self.public_peer_toggle(ui, box_r.left() - 10.0, head.center().y);
         self.peer_cols_toggle(ui, nx + nw + 10.0, head.center().y);
 
@@ -4070,7 +4101,7 @@ impl App {
         ui.add_space(10.0);
         if !running {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，启动后显示成员与链路详情", FONT_BASE, DIM());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, i18n::t("网络未运行，启动后显示成员与链路详情", "Network stopped. Start to inspect peers and links."), FONT_BASE, DIM());
             return;
         }
         if let Some(err) = &self.status_error {
@@ -4087,26 +4118,26 @@ impl App {
         let running = self.active_running();
 
         let (head, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
-        txt(&p, Pos2::new(head.left() + 2.0, head.center().y), Align2::LEFT_CENTER, "路由表", 15.0, TEXT());
+        txt_bold(&p, Pos2::new(head.left() + 2.0, head.center().y), Align2::LEFT_CENTER, i18n::t("路由表", "Route Table"), FONT_LG, TEXT());
         let box_w = 240.0;
         let box_r = Rect::from_min_size(Pos2::new(head.right() - box_w, head.center().y - 14.0), Vec2::new(box_w, 28.0));
-        ui.put(box_r, egui::TextEdit::singleline(&mut self.route_query).hint_text("搜索网段 / 主机 / 下一跳"));
+        ui.put(box_r, egui::TextEdit::singleline(&mut self.route_query).hint_text(i18n::t("搜索网段 / 主机 / 下一跳", "Search subnet / host / next hop")));
 
         ui.add_space(10.0);
         if !running {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, "网络未运行，启动后显示内核路由表", FONT_BASE, DIM());
+            txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, i18n::t("网络未运行，启动后显示内核路由表", "Network stopped. Start to view routing table."), FONT_BASE, DIM());
             return;
         }
 
         let (th, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
         let cols: [(&str, f32); 6] = [
-            ("目标", 0.00),
-            ("主机名", 0.18),
-            ("下一跳", 0.36),
-            ("跳数", 0.56),
-            ("路径延迟", 0.63),
-            ("代理网段", 0.75),
+            (i18n::t("目标", "Target"), 0.00),
+            (i18n::t("主机名", "Hostname"), 0.18),
+            (i18n::t("下一跳", "Next Hop"), 0.36),
+            (i18n::t("跳数", "Hops"), 0.56),
+            (i18n::t("路径延迟", "Latency"), 0.63),
+            (i18n::t("代理网段", "Proxy CIDRs"), 0.75),
         ];
         for (label, fx) in cols.iter() {
             let dx = if *fx == 0.0 { 14.0 } else { 0.0 };
@@ -4194,9 +4225,13 @@ impl App {
 
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("后台服务").size(FONT_LG).color(TEXT()));
+                ui.label(RichText::new(i18n::t("后台服务", "Background Service")).size(FONT_LG).color(TEXT()));
                 ui.add_space(8.0);
-                let (color, text) = if self.service_running { (OK(), "运行中") } else { (ERR(), "不可用") };
+                let (color, text) = if self.service_running {
+                    (OK(), i18n::t("运行中", "Running"))
+                } else {
+                    (ERR(), i18n::t("不可用", "Unavailable"))
+                };
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                 ui.painter().circle_filled(dot.center(), 3.0, color);
                 ui.label(RichText::new(text).size(FONT_SM).color(color));
@@ -4204,20 +4239,25 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if self.service_running {
-                    if kit::button(ui, kit::Btn::new("刷新状态")).clicked() {
+                    if kit::button(ui, kit::Btn::new(i18n::t("刷新状态", "Refresh"))).clicked() {
                         let _ = self.actions.send(service::Action::Refresh);
-                        self.toast(&ctx, "正在刷新后台服务状态…", true);
+                        self.toast(&ctx, i18n::t("正在刷新后台服务状态…", "Refreshing service status…"), true);
                     }
                 } else if kit::button(
                     ui,
-                    kit::Btn::new("启动后台服务").kind(kit::BtnKind::Primary),
+                    kit::Btn::new(i18n::t("启动后台服务", "Start Service")).kind(kit::BtnKind::Primary),
                 )
                 .clicked()
                 {
                     let _ = self.actions.send(service::Action::StartService);
-                    self.toast(&ctx, "正在启动后台服务…", true);
+                    self.toast(&ctx, i18n::t("正在启动后台服务…", "Starting background service…"), true);
                 }
-                ui.label(RichText::new(format!("{} 个网络实例", self.instances.len())).size(FONT_SM).color(MUTED()));
+                let inst_lbl = if i18n::is_en() {
+                    format!("{} networks", self.instances.len())
+                } else {
+                    format!("{} 个网络实例", self.instances.len())
+                };
+                ui.label(RichText::new(inst_lbl).size(FONT_SM).color(MUTED()));
                 if let Some(err) = self.service_error.clone() {
                     ui.label(RichText::new(truncate(&err, 48)).size(FONT_SM).color(ERR()));
                 }
@@ -4275,60 +4315,60 @@ impl App {
         let kernel_running = self.active_running();
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("内核版本管理").size(FONT_LG).color(TEXT()));
+                ui.label(RichText::new(i18n::t("内核版本管理", "Core Version")).size(FONT_LG).color(TEXT()));
                 ui.add_space(8.0);
                 let current = if current_kernel.is_empty() {
                     if kernel_running {
-                        "当前内核：读取中…".to_owned()
+                        i18n::t("当前内核：读取中…", "Current core: reading…").to_owned()
                     } else {
-                        "当前内核：未知（启动网络后读取）".to_owned()
+                        i18n::t("当前内核：未知（启动网络后读取）", "Current core: unknown (start a network)").to_owned()
                     }
                 } else {
-                    format!("当前内核：{current_kernel}")
+                    format!("{}{current_kernel}", i18n::t("当前内核：", "Current core: "))
                 };
                 ui.label(RichText::new(current).size(FONT_SM).color(MUTED()));
             });
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new("下载方式").size(FONT_BASE).color(MUTED()));
+                ui.label(RichText::new(i18n::t("下载方式", "Download via")).size(FONT_BASE).color(MUTED()));
                 egui::ComboBox::from_id_salt("kernel-proxy")
                     .selected_text(self.proxy_label())
                     .width(240.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.kernel_proxy, "direct".to_owned(), "直连 GitHub");
+                        ui.selectable_value(&mut self.kernel_proxy, "direct".to_owned(), i18n::t("直连 GitHub", "Direct (GitHub)"));
                         let proxies = self.proxies.clone();
                         for proxy in proxies {
                             let value = format!("local:{}", proxy.addr);
                             let label = format!("{} · {}", proxy.label, proxy.addr);
                             ui.selectable_value(&mut self.kernel_proxy, value, label);
                         }
-                        ui.selectable_value(&mut self.kernel_proxy, "mirror".to_owned(), "自定义镜像前缀");
+                        ui.selectable_value(&mut self.kernel_proxy, "mirror".to_owned(), i18n::t("自定义镜像前缀", "Custom Mirror"));
                     });
-                if kit::button(ui, kit::Btn::new("检测本地代理")).clicked() {
+                if kit::button(ui, kit::Btn::new(i18n::t("检测本地代理", "Detect Local Proxy"))).clicked() {
                     let _ = self.actions.send(service::Action::DetectProxies);
                 }
                 if self.proxies_scanned && self.proxies.is_empty() {
-                    ui.label(RichText::new("未发现可用代理").size(FONT_XS).color(DIM()));
+                    ui.label(RichText::new(i18n::t("未发现可用代理", "No local proxy found")).size(FONT_XS).color(DIM()));
                 }
             });
             if self.kernel_proxy == "mirror" {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("镜像前缀").size(FONT_BASE).color(MUTED()));
+                    ui.label(RichText::new(i18n::t("镜像前缀", "Mirror URL")).size(FONT_BASE).color(MUTED()));
                     let width = (ui.available_width() - 4.0).max(160.0);
                     ui.add_sized(
                         [width, 26.0],
                         egui::TextEdit::singleline(&mut self.custom_proxy)
-                            .hint_text("例如 https://ghfast.top"),
+                            .hint_text("https://ghfast.top"),
                     );
                 });
             }
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("目标版本").size(FONT_BASE).color(MUTED()));
+                ui.label(RichText::new(i18n::t("目标版本", "Target Version")).size(FONT_BASE).color(MUTED()));
                 let selected = if self.selected_version.is_empty() {
-                    "最新版本（自动选择）".to_owned()
+                    i18n::t("最新版本（自动选择）", "Latest (Auto)").to_owned()
                 } else {
                     self.selected_version.clone()
                 };
@@ -4336,7 +4376,7 @@ impl App {
                     .selected_text(selected)
                     .width(240.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.selected_version, String::new(), "最新版本（自动选择）");
+                        ui.selectable_value(&mut self.selected_version, String::new(), i18n::t("最新版本（自动选择）", "Latest (Auto)"));
                         let versions = self.releases.as_ref().map(|r| r.versions.clone()).unwrap_or_default();
                         for version in versions {
                             ui.selectable_value(&mut self.selected_version, version.clone(), version);
@@ -4345,9 +4385,9 @@ impl App {
                 if kit::button(
                     ui,
                     kit::Btn::new(if self.releases_loading {
-                        "获取中…"
+                        i18n::t("获取中…", "Fetching…")
                     } else {
-                        "获取版本列表"
+                        i18n::t("获取版本列表", "Fetch Releases")
                     })
                     .enabled(!self.releases_loading),
                 )
@@ -4361,11 +4401,12 @@ impl App {
             });
             if let Some(info) = &self.releases {
                 if let Some(latest) = &info.latest {
-                    ui.label(
-                        RichText::new(format!("GitHub 最新版本：{latest} · 共 {} 个可用版本", info.versions.len()))
-                            .size(FONT_SM)
-                            .color(OK()),
-                    );
+                    let msg = if i18n::is_en() {
+                        format!("Latest on GitHub: {latest} · {} releases", info.versions.len())
+                    } else {
+                        format!("GitHub 最新版本：{latest} · 共 {} 个可用版本", info.versions.len())
+                    };
+                    ui.label(RichText::new(msg).size(FONT_SM).color(OK()));
                 }
             }
             if let Some(err) = self.releases_error.clone() {
@@ -4378,7 +4419,7 @@ impl App {
                 let can_update = self.service_running && !busy;
                 if kit::button(
                     ui,
-                    kit::Btn::new("下载并安装")
+                    kit::Btn::new(i18n::t("下载并安装", "Download & Install"))
                         .kind(kit::BtnKind::Primary)
                         .enabled(can_update),
                 )
@@ -4387,7 +4428,7 @@ impl App {
                     self.start_kernel_update(&ctx);
                 }
                 if busy
-                    && kit::button(ui, kit::Btn::new("取消更新"))
+                    && kit::button(ui, kit::Btn::new(i18n::t("取消更新", "Cancel")))
                         .clicked()
                 {
                     let _ = self.actions.send(service::Action::KernelCancel);
@@ -4431,7 +4472,7 @@ impl App {
 
         ui.add_space(8.0);
         card_frame().show(ui, |ui| {
-            ui.label(RichText::new("开机自启").size(FONT_LG).color(TEXT()));
+            ui.label(RichText::new(i18n::t("开机自启", "Launch at Startup")).size(FONT_LG).color(TEXT()));
             ui.add_space(4.0);
             let current_enabled = self.autostart.as_ref().map(|a| a.enabled).unwrap_or(false);
             let mut enabled = current_enabled;
@@ -4440,7 +4481,7 @@ impl App {
                 if kit::switch(ui, enabled) {
                     enabled = !enabled;
                 }
-                ui.label(RichText::new("登录时自动启动").size(FONT_BASE).color(MUTED()));
+                ui.label(RichText::new(i18n::t("登录时自动启动", "Start automatically at sign-in")).size(FONT_BASE).color(MUTED()));
             });
             ui.horizontal(|ui| {
                 let mut flipped = false;
@@ -4451,12 +4492,12 @@ impl App {
                     minimized = !minimized;
                 }
                 ui.label(
-                    RichText::new("启动后最小化到托盘")
+                    RichText::new(i18n::t("启动后最小化到托盘", "Start minimized to system tray"))
                         .size(FONT_BASE)
                         .color(if enabled { MUTED() } else { DIM() }),
                 );
                 if !enabled {
-                    ui.label(RichText::new("开启自启后可设置").size(FONT_XS).color(DIM()));
+                    ui.label(RichText::new(i18n::t("开启自启后可设置", "Enable startup first")).size(FONT_XS).color(DIM()));
                 }
             });
             if enabled != current_enabled || (enabled && minimized != self.autostart_min) {
@@ -4505,12 +4546,12 @@ impl App {
         ui.add_space(8.0);
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("客户端更新").size(FONT_LG).color(TEXT()));
+                ui.label(RichText::new(i18n::t("客户端更新", "Client Updates")).size(FONT_LG).color(TEXT()));
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("当前 {VERSION}")).size(FONT_SM).color(MUTED()));
+                ui.label(RichText::new(format!("{} {VERSION}", i18n::t("当前", "Current"))).size(FONT_SM).color(MUTED()));
                 if let Some(offer) = &self.update_offer {
                     ui.label(
-                        RichText::new(format!("最新 v{}", offer.version))
+                        RichText::new(format!("{} v{}", i18n::t("最新", "Latest"), offer.version))
                             .size(FONT_SM)
                             .color(ACCENT()),
                     );
@@ -4518,8 +4559,11 @@ impl App {
             });
             ui.add_space(4.0);
             let hint = match self.update_phase {
-                UpdatePhase::Checking => "正在检查更新…",
-                _ => "启动后自动检查，每 6 小时一次；更新只替换客户端程序，不改动内核与网络配置",
+                UpdatePhase::Checking => i18n::t("正在检查更新…", "Checking for updates…"),
+                _ => i18n::t(
+                    "启动后自动检查，每 6 小时一次；更新只替换客户端程序，不改动内核与网络配置",
+                    "Checks automatically on launch and every 6h; updates only the UI binary without touching core or configs.",
+                ),
             };
             ui.label(RichText::new(hint).size(FONT_XS).color(DIM()));
             if let Some(err) = &self.update_error {
@@ -4531,8 +4575,12 @@ impl App {
                 let checking = self.update_phase == UpdatePhase::Checking;
                 if kit::button(
                     ui,
-                    kit::Btn::new(if checking { "检查中…" } else { "检查更新" })
-                        .enabled(!checking && self.update_rx.is_none()),
+                    kit::Btn::new(if checking {
+                        i18n::t("检查中…", "Checking…")
+                    } else {
+                        i18n::t("检查更新", "Check for Updates")
+                    })
+                    .enabled(!checking && self.update_rx.is_none()),
                 )
                 .clicked()
                 {
@@ -4540,9 +4588,9 @@ impl App {
                 }
                 if self.update_offer.is_some() {
                     let primary = if self.update_phase == UpdatePhase::Ready {
-                        "重启并完成更新"
+                        i18n::t("重启并完成更新", "Restart to Apply")
                     } else {
-                        "立即更新"
+                        i18n::t("立即更新", "Update Now")
                     };
                     if self.update_phase != UpdatePhase::Downloading
                         && kit::button(ui, kit::Btn::new(primary).kind(kit::BtnKind::Primary))
@@ -4554,7 +4602,7 @@ impl App {
                             self.start_update_download(&ctx);
                         }
                     }
-                    if kit::button(ui, kit::Btn::new("跳过此版本").kind(kit::BtnKind::Ghost))
+                    if kit::button(ui, kit::Btn::new(i18n::t("跳过此版本", "Skip Version")).kind(kit::BtnKind::Ghost))
                         .clicked()
                     {
                         self.skip_update(&ctx);
@@ -4668,7 +4716,7 @@ impl App {
                         ui.horizontal(|ui| {
                             if kit::button(
                                 ui,
-                                kit::Btn::new("先合并云端再备份")
+                                kit::Btn::new(i18n::t("先合并云端再备份", "Merge & Backup"))
                                     .kind(kit::BtnKind::Primary)
                                     .enabled(!busy),
                             )
@@ -4678,7 +4726,7 @@ impl App {
                             }
                             if kit::button(
                                 ui,
-                                kit::Btn::new("强制覆盖云端")
+                                kit::Btn::new(i18n::t("强制覆盖云端", "Force Overwrite Cloud"))
                                     .kind(kit::BtnKind::Danger)
                                     .enabled(!busy),
                             )
@@ -4688,7 +4736,7 @@ impl App {
                             }
                             if kit::button(
                                 ui,
-                                kit::Btn::new("拉取云端覆盖本机").enabled(!busy),
+                                kit::Btn::new(i18n::t("拉取云端覆盖本机", "Pull Cloud (Replace Local)")).enabled(!busy),
                             )
                             .clicked()
                             {
@@ -4701,34 +4749,42 @@ impl App {
             ui.add_space(10.0);
             let mut changed = false;
             ui.horizontal(|ui| {
-                form_label(ui, "主备份密码");
+                form_label(ui, i18n::t("主备份密码", "Passphrase"));
                 let r = ui.add_sized(
                     [260.0, CONTROL_H],
                     egui::TextEdit::singleline(&mut self.backup_cfg.passphrase)
                         .password(!self.backup_show_secrets)
-                        .hint_text("设置加密/解密主密码（至少 4 位）"),
+                        .hint_text(i18n::t("设置加密/解密主密码（至少 4 位）", "Master passphrase (min 4 chars)")),
                 );
                 if r.changed() {
                     changed = true;
                 }
                 if kit::button(
                     ui,
-                    kit::Btn::new(if self.backup_show_secrets { "隐藏" } else { "显示" })
-                        .kind(kit::BtnKind::Ghost),
+                    kit::Btn::new(if self.backup_show_secrets {
+                        i18n::t("隐藏", "Hide")
+                    } else {
+                        i18n::t("显示", "Show")
+                    })
+                    .kind(kit::BtnKind::Ghost),
                 )
                 .clicked()
                 {
                     self.backup_show_secrets = !self.backup_show_secrets;
                 }
-                if kit::button(ui, kit::Btn::new("保存凭据")).clicked() {
+                if kit::button(ui, kit::Btn::new(i18n::t("保存凭据", "Save"))).clicked() {
                     backup::save_config(&self.backup_cfg);
-                    self.toast(ctx, "已安全保存备份配置与凭据", true);
+                    self.toast(ctx, i18n::t("已安全保存备份配置与凭据", "Backup settings saved"), true);
                 }
             });
 
             ui.add_space(10.0);
             let ch_labels = [
-                if self.backup_cfg.local_enabled { "● 本地文件" } else { "本地文件" },
+                if self.backup_cfg.local_enabled {
+                    i18n::t("● 本地文件", "● Local File")
+                } else {
+                    i18n::t("本地文件", "Local File")
+                },
                 if self.backup_cfg.webdav_enabled { "● WebDAV" } else { "WebDAV" },
                 if self.backup_cfg.gist_enabled { "● GitHub Gist" } else { "GitHub Gist" },
             ];
@@ -4747,26 +4803,29 @@ impl App {
                     match self.backup_channel_tab {
                         0 => {
                             ui.horizontal(|ui| {
-                                form_label(ui, "启用本地备份");
+                                form_label(ui, i18n::t("启用本地备份", "Enable Local"));
                                 if kit::switch(ui, self.backup_cfg.local_enabled) {
                                     self.backup_cfg.local_enabled = !self.backup_cfg.local_enabled;
                                     changed = true;
                                 }
                                 ui.add_space(8.0);
                                 ui.label(
-                                    RichText::new("导出为 .etvault 加密文件，便于离线归档或 U 盘迁移")
-                                        .size(FONT_XS)
-                                        .color(DIM()),
+                                    RichText::new(i18n::t(
+                                        "导出为 .etvault 加密文件，便于离线归档或 U 盘迁移",
+                                        "Export encrypted .etvault file for offline archive or migration",
+                                    ))
+                                    .size(FONT_XS)
+                                    .color(DIM()),
                                 );
                             });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                form_label(ui, "备份文件路径");
+                                form_label(ui, i18n::t("备份文件路径", "Backup File Path"));
                                 if ui
                                     .add_sized(
                                         [field_w, CONTROL_H],
                                         egui::TextEdit::singleline(&mut self.backup_cfg.local_path)
-                                            .hint_text("例如 C:\\Users\\...\\easytier-backup.etvault"),
+                                            .hint_text("C:\\Users\\...\\easytier-backup.etvault"),
                                     )
                                     .changed()
                                 {
@@ -4776,7 +4835,7 @@ impl App {
                             ui.add_space(8.0);
                             if kit::button(
                                 ui,
-                                kit::Btn::new("从本地文件恢复").enabled(!busy),
+                                kit::Btn::new(i18n::t("从本地文件恢复", "Restore from Local File")).enabled(!busy),
                             )
                             .clicked()
                             {
@@ -4785,26 +4844,29 @@ impl App {
                         }
                         1 => {
                             ui.horizontal(|ui| {
-                                form_label(ui, "启用 WebDAV");
+                                form_label(ui, i18n::t("启用 WebDAV", "Enable WebDAV"));
                                 if kit::switch(ui, self.backup_cfg.webdav_enabled) {
                                     self.backup_cfg.webdav_enabled = !self.backup_cfg.webdav_enabled;
                                     changed = true;
                                 }
                                 ui.add_space(8.0);
                                 ui.label(
-                                    RichText::new("支持坚果云、Nextcloud、Alist、群晖等标准 WebDAV")
-                                        .size(FONT_XS)
-                                        .color(DIM()),
+                                    RichText::new(i18n::t(
+                                        "支持坚果云、Nextcloud、Alist、群晖等标准 WebDAV",
+                                        "Compatible with Nextcloud, Jianguoyun, Alist, Synology WebDAV",
+                                    ))
+                                    .size(FONT_XS)
+                                    .color(DIM()),
                                 );
                             });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                form_label(ui, "目录或文件 URL");
+                                form_label(ui, i18n::t("目录或文件 URL", "Folder / File URL"));
                                 if ui
                                     .add_sized(
                                         [field_w, CONTROL_H],
                                         egui::TextEdit::singleline(&mut self.backup_cfg.webdav_url)
-                                            .hint_text("https://dav.jianguoyun.com/dav/EasyTier/（自动建目录与文件名）"),
+                                            .hint_text("https://dav.example.com/dav/EasyTier/"),
                                     )
                                     .changed()
                                 {
@@ -4813,12 +4875,12 @@ impl App {
                             });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                form_label(ui, "用户名");
+                                form_label(ui, i18n::t("用户名", "Username"));
                                 if ui
                                     .add_sized(
                                         [field_w, CONTROL_H],
                                         egui::TextEdit::singleline(&mut self.backup_cfg.webdav_user)
-                                            .hint_text("WebDAV 账号 / 邮箱"),
+                                            .hint_text(i18n::t("WebDAV 账号 / 邮箱", "WebDAV account / email")),
                                     )
                                     .changed()
                                 {
@@ -4827,13 +4889,13 @@ impl App {
                             });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                form_label(ui, "应用密码");
+                                form_label(ui, i18n::t("应用密码", "App Password"));
                                 if ui
                                     .add_sized(
                                         [field_w, CONTROL_H],
                                         egui::TextEdit::singleline(&mut self.backup_cfg.webdav_pass)
                                             .password(!self.backup_show_secrets)
-                                            .hint_text("WebDAV 密码或应用专用密码"),
+                                            .hint_text(i18n::t("WebDAV 密码或应用专用密码", "WebDAV password or app password")),
                                     )
                                     .changed()
                                 {
@@ -4843,7 +4905,7 @@ impl App {
                             ui.add_space(8.0);
                             if kit::button(
                                 ui,
-                                kit::Btn::new("从 WebDAV 恢复").enabled(!busy),
+                                kit::Btn::new(i18n::t("从 WebDAV 恢复", "Restore from WebDAV")).enabled(!busy),
                             )
                             .clicked()
                             {
@@ -4854,7 +4916,7 @@ impl App {
                             let logged_in = !self.backup_cfg.gist_token.trim().is_empty();
                             let waiting_device = self.backup_device_rx.is_some();
                             ui.horizontal(|ui| {
-                                form_label(ui, "启用 Gist");
+                                form_label(ui, i18n::t("启用 Gist", "Enable Gist"));
                                 if kit::switch(ui, self.backup_cfg.gist_enabled) {
                                     self.backup_cfg.gist_enabled = !self.backup_cfg.gist_enabled;
                                     changed = true;
@@ -4862,14 +4924,14 @@ impl App {
                                 ui.add_space(8.0);
                                 if logged_in {
                                     let who = if self.backup_cfg.gist_user.is_empty() {
-                                        "已授权 GitHub".to_owned()
+                                        i18n::t("已授权 GitHub", "GitHub Connected").to_owned()
                                     } else {
-                                        format!("已授权 @{}", self.backup_cfg.gist_user)
+                                        format!("{} @{}", i18n::t("已授权", "Connected"), self.backup_cfg.gist_user)
                                     };
                                     kit::chip(ui, &who, OK(), OK().gamma_multiply(0.14));
                                     if kit::button(
                                         ui,
-                                        kit::Btn::new("退出登录").kind(kit::BtnKind::Ghost),
+                                        kit::Btn::new(i18n::t("退出登录", "Sign Out")).kind(kit::BtnKind::Ghost),
                                     )
                                     .clicked()
                                     {
@@ -4877,13 +4939,16 @@ impl App {
                                         self.backup_cfg.gist_user.clear();
                                         self.backup_cfg.gist_id.clear();
                                         changed = true;
-                                        self.toast(ctx, "已退出 GitHub Gist 授权", true);
+                                        self.toast(ctx, i18n::t("已退出 GitHub Gist 授权", "Signed out of GitHub Gist"), true);
                                     }
                                 } else {
                                     ui.label(
-                                        RichText::new("通过设备码授权一次即可自动发现/创建私有 Gist，无需手填 Gist ID")
-                                            .size(FONT_XS)
-                                            .color(DIM()),
+                                        RichText::new(i18n::t(
+                                            "通过设备码授权一次即可自动发现/创建私有 Gist，无需手填 Gist ID",
+                                            "Authorize once via Device Code; auto-discovers or creates a private Gist",
+                                        ))
+                                        .size(FONT_XS)
+                                        .color(DIM()),
                                     );
                                 }
                             });
@@ -4897,28 +4962,32 @@ impl App {
                                     .inner_margin(egui::Margin::same(10))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            ui.label(RichText::new("一次性设备码：").size(FONT_SM).color(MUTED()));
+                                            ui.label(RichText::new(i18n::t("一次性设备码：", "Device Code:")).size(FONT_SM).color(MUTED()));
                                             ui.label(
                                                 RichText::new(&info.user_code)
                                                     .font(bold_font(FONT_XL))
                                                     .color(ACCENT()),
                                             );
                                             ui.add_space(8.0);
-                                            if kit::button(ui, kit::Btn::new("复制并打开授权页").kind(kit::BtnKind::Primary)).clicked() {
+                                            if kit::button(ui, kit::Btn::new(i18n::t("复制并打开授权页", "Copy & Open Browser")).kind(kit::BtnKind::Primary)).clicked() {
                                                 ctx.copy_text(info.user_code.clone());
                                                 open_browser(ctx, &info.verification_uri);
-                                                self.toast(ctx, "已复制设备码并打开浏览器", true);
+                                                self.toast(ctx, i18n::t("已复制设备码并打开浏览器", "Device code copied & browser opened"), true);
                                             }
-                                            if kit::button(ui, kit::Btn::new("取消").kind(kit::BtnKind::Ghost)).clicked() {
+                                            if kit::button(ui, kit::Btn::new(i18n::t("取消", "Cancel")).kind(kit::BtnKind::Ghost)).clicked() {
                                                 self.cancel_github_device_login();
-                                                self.backup_status = Some(("已取消设备码授权".to_owned(), false));
+                                                self.backup_status = Some((i18n::t("已取消设备码授权", "Device login cancelled").to_owned(), false));
                                             }
                                         });
                                         ui.add_space(4.0);
                                         ui.label(
-                                            RichText::new(format!("等待你在 {} 完成授权…", info.verification_uri))
-                                                .size(FONT_XS)
-                                                .color(DIM()),
+                                            RichText::new(format!(
+                                                "{} {}…",
+                                                i18n::t("等待你在浏览器完成授权：", "Waiting for authorization at"),
+                                                info.verification_uri
+                                            ))
+                                            .size(FONT_XS)
+                                            .color(DIM()),
                                         );
                                     });
                             } else if !logged_in {
@@ -4929,13 +4998,13 @@ impl App {
                                             .add_sized(
                                                 [field_w - 90.0, CONTROL_H],
                                                 egui::TextEdit::singleline(&mut self.backup_cfg.gist_client_id)
-                                                    .hint_text("GitHub OAuth App Client ID（勾选 Enable Device Flow）"),
+                                                    .hint_text("GitHub OAuth App Client ID"),
                                             )
                                             .changed()
                                         {
                                             changed = true;
                                         }
-                                        if kit::button(ui, kit::Btn::new("创建 App").kind(kit::BtnKind::Ghost)).clicked() {
+                                        if kit::button(ui, kit::Btn::new(i18n::t("创建 App", "New App")).kind(kit::BtnKind::Ghost)).clicked() {
                                             open_browser(ctx, "https://github.com/settings/developers");
                                         }
                                     });
@@ -4945,9 +5014,9 @@ impl App {
                                     if kit::button(
                                         ui,
                                         kit::Btn::new(if waiting_device {
-                                            "请求设备码中…"
+                                            i18n::t("请求设备码中…", "Requesting code…")
                                         } else {
-                                            "设备码一键登录 GitHub"
+                                            i18n::t("设备码一键登录 GitHub", "Sign in with GitHub Device Code")
                                         })
                                         .kind(kit::BtnKind::Primary)
                                         .enabled(!waiting_device && !busy),
@@ -4959,9 +5028,9 @@ impl App {
                                     if kit::button(
                                         ui,
                                         kit::Btn::new(if self.backup_gist_advanced {
-                                            "收起高级设置"
+                                            i18n::t("收起高级设置", "Hide Advanced")
                                         } else {
-                                            "高级 / 手动 Token"
+                                            i18n::t("高级 / 手动 Token", "Advanced / Token")
                                         })
                                         .kind(kit::BtnKind::Ghost),
                                     )
@@ -4974,7 +5043,7 @@ impl App {
                                 ui.horizontal(|ui| {
                                     if kit::button(
                                         ui,
-                                        kit::Btn::new("从 GitHub Gist 恢复").enabled(!busy),
+                                        kit::Btn::new(i18n::t("从 GitHub Gist 恢复", "Restore from GitHub Gist")).enabled(!busy),
                                     )
                                     .clicked()
                                     {
@@ -4983,9 +5052,9 @@ impl App {
                                     if kit::button(
                                         ui,
                                         kit::Btn::new(if self.backup_gist_advanced {
-                                            "收起高级设置"
+                                            i18n::t("收起高级设置", "Hide Advanced")
                                         } else {
-                                            "高级设置"
+                                            i18n::t("高级设置", "Advanced")
                                         })
                                         .kind(kit::BtnKind::Ghost),
                                     )
@@ -5004,7 +5073,7 @@ impl App {
                                         .add_sized(
                                             [field_w, CONTROL_H],
                                             egui::TextEdit::singleline(&mut self.backup_cfg.gist_client_id)
-                                                .hint_text("可选：自定义 GitHub OAuth App Client ID"),
+                                                .hint_text(i18n::t("可选：自定义 GitHub OAuth App Client ID", "Optional custom OAuth Client ID")),
                                         )
                                         .changed()
                                     {
@@ -5019,7 +5088,7 @@ impl App {
                                             [field_w, CONTROL_H],
                                             egui::TextEdit::singleline(&mut self.backup_cfg.gist_token)
                                                 .password(!self.backup_show_secrets)
-                                                .hint_text("可选：手动填入具备 gist 权限的 Token"),
+                                                .hint_text(i18n::t("可选：手动填入具备 gist 权限的 Token", "Optional Personal Access Token (gist scope)")),
                                         )
                                         .changed()
                                     {
@@ -5033,7 +5102,7 @@ impl App {
                                         .add_sized(
                                             [field_w, CONTROL_H],
                                             egui::TextEdit::singleline(&mut self.backup_cfg.gist_id)
-                                                .hint_text("通常留空即可，备份/恢复会自动发现或创建"),
+                                                .hint_text(i18n::t("通常留空即可，备份/恢复会自动发现或创建", "Leave empty to auto-discover or create")),
                                         )
                                         .changed()
                                     {
@@ -5042,7 +5111,7 @@ impl App {
                                 });
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    form_label(ui, "文件名");
+                                    form_label(ui, i18n::t("文件名", "Filename"));
                                     if ui
                                         .add_sized(
                                             [field_w, CONTROL_H],
@@ -5131,7 +5200,7 @@ impl App {
 
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 348.0), Sense::hover());
         card(&p, r);
-        txt_bold(&p, Pos2::new(r.left() + 20.0, r.top() + 16.0), Align2::LEFT_TOP, "实时网络流量", FONT_LG, TEXT());
+        txt_bold(&p, Pos2::new(r.left() + 20.0, r.top() + 16.0), Align2::LEFT_TOP, i18n::t("实时网络流量", "Realtime Network Traffic"), FONT_LG, TEXT());
 
         let (last_rx, last_tx) = *self.history.back().unwrap_or(&(0.0, 0.0));
         let peak = self.history.iter().map(|(a, b)| a.max(*b)).fold(0.0f32, f32::max);
@@ -5139,7 +5208,7 @@ impl App {
         let legend: [(String, Color32); 3] = [
             (format!("↓ {}", service::format_speed(last_rx)), RX()),
             (format!("↑ {}", service::format_speed(last_tx)), TX()),
-            (format!("峰值 {}", service::format_speed(peak)), WARN()),
+            (format!("{} {}", i18n::t("峰值", "Peak"), service::format_speed(peak)), WARN()),
         ];
         let mut x = r.right() - 20.0;
         for (label, col) in legend.iter().rev() {
@@ -5161,7 +5230,7 @@ impl App {
         }
 
         if !running {
-            txt(&p, Pos2::new(plot.center().x, plot.center().y), Align2::CENTER_CENTER, "网络未运行", FONT_BASE, DIM());
+            txt(&p, Pos2::new(plot.center().x, plot.center().y), Align2::CENTER_CENTER, i18n::t("网络未运行", "Network stopped"), FONT_BASE, DIM());
         } else {
             let n = self.history.len();
             if n >= 2 {
@@ -5208,7 +5277,9 @@ impl App {
 
                             let secs_ago = n.saturating_sub(1 + idx);
                             let time_lbl = if secs_ago == 0 {
-                                "现在".to_owned()
+                                i18n::t("现在", "Now").to_owned()
+                            } else if i18n::is_en() {
+                                format!("-{secs_ago}s")
                             } else {
                                 format!("{secs_ago} 秒前")
                             };
@@ -5243,8 +5314,8 @@ impl App {
             }
         }
 
-        txt(&p, Pos2::new(plot.left(), plot.bottom() + 10.0), Align2::LEFT_TOP, "60 秒前", FONT_XS, DIM());
-        txt(&p, Pos2::new(plot.right(), plot.bottom() + 10.0), Align2::RIGHT_TOP, "现在", FONT_XS, DIM());
+        txt(&p, Pos2::new(plot.left(), plot.bottom() + 10.0), Align2::LEFT_TOP, i18n::t("60 秒前", "60s ago"), FONT_XS, DIM());
+        txt(&p, Pos2::new(plot.right(), plot.bottom() + 10.0), Align2::RIGHT_TOP, i18n::t("现在", "Now"), FONT_XS, DIM());
 
         ui.add_space(12.0);
         let gap = GAP;
@@ -5275,7 +5346,10 @@ impl App {
             &p,
             Pos2::new(srow.left(), srow.bottom() + 10.0),
             Align2::LEFT_TOP,
-            "累计流量按本次网络连接统计，客户端重启后继续累加；折线为最近 60 秒速率",
+            i18n::t(
+                "累计流量按本次网络连接统计，客户端重启后继续累加；折线为最近 60 秒速率",
+                "Session totals persist across UI restarts; chart displays the last 60 seconds of throughput.",
+            ),
             FONT_XS,
             DIM(),
         );
@@ -5348,10 +5422,10 @@ impl App {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("实例配置").size(FONT_LG).strong().color(TEXT()));
+                ui.label(RichText::new(i18n::t("实例配置", "Instance Configuration")).size(FONT_LG).strong().color(TEXT()));
                 if self.config_dirty {
                     ui.add_space(2.0);
-                    kit::chip(ui, "未保存", WARN(), WARN().gamma_multiply(0.14));
+                    kit::chip(ui, i18n::t("未保存", "Unsaved"), WARN(), WARN().gamma_multiply(0.14));
                 }
                 if let Some(busy) = self.busy {
                     ui.add_space(2.0);
@@ -5360,7 +5434,7 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if kit::button(
                         ui,
-                        kit::Btn::new("保存配置")
+                        kit::Btn::new(i18n::t("保存配置", "Save"))
                             .kind(kit::BtnKind::Primary)
                             .width(80.0),
                     )
@@ -5371,9 +5445,9 @@ impl App {
                     ui.add_space(6.0);
                     if kit::button(
                         ui,
-                        kit::Btn::new("复制")
-                            .width(46.0)
-                            .tip("复制当前配置 TOML 到剪贴板"),
+                        kit::Btn::new(i18n::t("复制", "Copy"))
+                            .width(52.0)
+                            .tip(i18n::t("复制当前配置 TOML 到剪贴板", "Copy TOML config to clipboard")),
                     )
                     .clicked()
                     {
@@ -5381,9 +5455,9 @@ impl App {
                     }
                     if kit::button(
                         ui,
-                        kit::Btn::new("导入")
-                            .width(46.0)
-                            .tip("读取剪贴板中的 TOML 并填入表单"),
+                        kit::Btn::new(i18n::t("导入", "Import"))
+                            .width(56.0)
+                            .tip(i18n::t("读取剪贴板中的 TOML 并填入表单", "Import TOML from clipboard")),
                     )
                     .clicked()
                     {
@@ -5391,9 +5465,9 @@ impl App {
                     }
                     if kit::button(
                         ui,
-                        kit::Btn::new("重置")
-                            .width(46.0)
-                            .tip("丢弃修改，恢复服务端保存的配置"),
+                        kit::Btn::new(i18n::t("重置", "Reset"))
+                            .width(52.0)
+                            .tip(i18n::t("丢弃修改，恢复服务端保存的配置", "Discard edits and reload saved config")),
                     )
                     .clicked()
                     {
@@ -5402,10 +5476,10 @@ impl App {
                     ui.add_space(6.0);
                     if kit::button(
                         ui,
-                        kit::Btn::new("删除")
+                        kit::Btn::new(i18n::t("删除", "Delete"))
                             .kind(kit::BtnKind::Danger)
-                            .width(46.0)
-                            .tip("移除当前实例及其本地配置"),
+                            .width(56.0)
+                            .tip(i18n::t("移除当前实例及其本地配置", "Remove this network instance")),
                     )
                     .clicked()
                     {
@@ -5413,10 +5487,10 @@ impl App {
                     }
                     if kit::button(
                         ui,
-                        kit::Btn::new("克隆")
+                        kit::Btn::new(i18n::t("克隆", "Clone"))
                             .kind(kit::BtnKind::Ghost)
-                            .width(46.0)
-                            .tip("以当前配置创建一个新实例"),
+                            .width(52.0)
+                            .tip(i18n::t("以当前配置创建一个新实例", "Duplicate this network")),
                     )
                     .clicked()
                     {
@@ -5425,24 +5499,24 @@ impl App {
                 });
             });
 
-            section_title(ui, "基本信息");
-            changed |= text_row(ui, "实例名称", &mut instance_name, "用于区分多个网络实例");
-            changed |= text_row(ui, "网络名称", &mut cfg.network_name, "同一网络名称 + 密钥才能互联");
+            section_title(ui, i18n::t("基本信息", "Basic Settings"));
+            changed |= text_row(ui, i18n::t("实例名称", "Instance Name"), &mut instance_name, i18n::t("用于区分多个网络实例", "Display name for this network"));
+            changed |= text_row(ui, i18n::t("网络名称", "Network Name"), &mut cfg.network_name, i18n::t("同一网络名称 + 密钥才能互联", "Peers must share the same network name & secret"));
 
             ui.horizontal(|ui| {
-                form_label(ui, "网络密钥");
+                form_label(ui, i18n::t("网络密钥", "Network Secret"));
                 let w = (ui.available_width() - 56.0).max(120.0);
                 changed |= ui
                     .add_sized(
                         [w, FORM_ROW_H],
                         egui::TextEdit::singleline(&mut cfg.network_secret)
                             .password(!secret_visible)
-                            .hint_text("用于验证节点归属"),
+                            .hint_text(i18n::t("用于验证节点归属", "Shared network secret")),
                     )
                     .changed();
                 if kit::button(
                     ui,
-                    kit::Btn::new(if secret_visible { "隐藏" } else { "显示" }).width(50.0),
+                    kit::Btn::new(if secret_visible { i18n::t("隐藏", "Hide") } else { i18n::t("显示", "Show") }).width(50.0),
                 )
                 .clicked()
                 {
@@ -6115,11 +6189,12 @@ impl App {
 
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 540.0), Sense::hover());
         card(&p, r);
-        txt(&p, Pos2::new(r.left() + 18.0, r.top() + 16.0), Align2::LEFT_TOP, "运行日志", FONT_LG, TEXT());
+        let log_title = i18n::t("运行日志", "Runtime Logs");
+        txt_bold(&p, Pos2::new(r.left() + 18.0, r.top() + 16.0), Align2::LEFT_TOP, log_title, FONT_LG, TEXT());
         let running = self.active_running();
         if !running {
-            let tag_x = r.left() + 18.0 + text_w("运行日志", FONT_LG) + 10.0;
-            txt(&p, Pos2::new(tag_x, r.top() + 19.0), Align2::LEFT_TOP, "(网络未运行)", FONT_SM, DIM());
+            let tag_x = r.left() + 18.0 + text_w(log_title, FONT_LG) + 10.0;
+            txt(&p, Pos2::new(tag_x, r.top() + 19.0), Align2::LEFT_TOP, i18n::t("(网络未运行)", "(Stopped)"), FONT_SM, DIM());
         }
 
         let filters = [LogFilter::All, LogFilter::Info, LogFilter::Warn, LogFilter::Error];
@@ -6142,18 +6217,19 @@ impl App {
             x -= 6.0;
         }
         x -= 6.0;
-        let copy_w = text_w("复制", FONT_XS) + 16.0;
+        let copy_lbl = i18n::t("复制", "Copy");
+        let copy_w = text_w(copy_lbl, FONT_XS) + 16.0;
         x -= copy_w;
         let copy_rect = Rect::from_min_size(Pos2::new(x, r.top() + 14.0), Vec2::new(copy_w, 20.0));
         let copy_resp = ui
             .interact(copy_rect, egui::Id::new("log-copy"), Sense::click())
-            .on_hover_text("复制当前筛选下的全部日志");
+            .on_hover_text(i18n::t("复制当前筛选下的全部日志", "Copy filtered logs"));
         p.rect_filled(copy_rect, CornerRadius::same(10), CARD_HI());
         txt(
             &p,
             copy_rect.center(),
             Align2::CENTER_CENTER,
-            "复制",
+            copy_lbl,
             FONT_XS,
             if copy_resp.hovered() { TEXT() } else { MUTED() },
         );
@@ -6464,15 +6540,15 @@ fn lat_color(ms: u32) -> Color32 {
 fn route_badge(cost: &str) -> (&'static str, Color32) {
     let value = cost.trim().to_lowercase();
     if value == "local" || value == "0" {
-        ("本机", ACCENT())
+        (i18n::t("本机", "Local"), ACCENT())
     } else if value == "p2p" || value == "1" {
         ("P2P", OK())
     } else if value.starts_with("relay") || value.parse::<u32>().is_ok() {
-        ("中继", WARN())
+        (i18n::t("中继", "Relay"), WARN())
     } else if value.is_empty() {
         ("—", MUTED())
     } else {
-        ("未知", MUTED())
+        (i18n::t("未知", "Unknown"), MUTED())
     }
 }
 
