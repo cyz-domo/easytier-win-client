@@ -2291,7 +2291,7 @@ impl App {
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
 
-        let (brand, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
+        let (brand, _) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::hover());
         let icon_box = Rect::from_min_size(
             Pos2::new(brand.left(), brand.center().y - 14.0),
             Vec2::splat(28.0),
@@ -2305,8 +2305,8 @@ impl App {
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
-        txt_bold(&p, Pos2::new(icon_box.right() + 9.0, brand.center().y - 6.0), Align2::LEFT_CENTER, "EasyTier", FONT_LG, TEXT());
-        txt(&p, Pos2::new(icon_box.right() + 9.0, brand.center().y + 8.0), Align2::LEFT_CENTER, "Native Client", FONT_XS, DIM());
+        txt_bold(&p, Pos2::new(icon_box.right() + 9.0, brand.center().y - 8.0), Align2::LEFT_CENTER, "EasyTier", FONT_LG, TEXT());
+        txt(&p, Pos2::new(icon_box.right() + 9.0, brand.center().y + 10.0), Align2::LEFT_CENTER, "Native Client", FONT_XS, DIM());
         let vw = text_w(VERSION, FONT_XS) + 12.0;
         let vpill = Rect::from_min_size(Pos2::new(brand.right() - vw, brand.center().y - 9.0), Vec2::new(vw, 18.0));
         p.rect_filled(vpill, CornerRadius::same(9), CARD());
@@ -2363,12 +2363,12 @@ impl App {
                 p.rect_filled(item, CornerRadius::same(RADIUS), HOVER_WEAK().gamma_multiply(0.65));
             }
             if selected {
-                txt_bold(&p, Pos2::new(item.left() + 14.0, item.top() + 10.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, TEXT());
+                txt_bold(&p, Pos2::new(item.left() + 14.0, item.top() + 9.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, TEXT());
             } else {
-                txt(&p, Pos2::new(item.left() + 14.0, item.top() + 10.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, MUTED());
+                txt(&p, Pos2::new(item.left() + 14.0, item.top() + 9.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, MUTED());
             }
             let sub = truncate(&inst.status_label(), 16);
-            txt(&p, Pos2::new(item.left() + 14.0, item.bottom() - 10.0), Align2::LEFT_BOTTOM, sub, FONT_SM, if selected { MUTED() } else { DIM() });
+            txt(&p, Pos2::new(item.left() + 14.0, item.bottom() - 9.0), Align2::LEFT_BOTTOM, sub, FONT_SM, if selected { MUTED() } else { DIM() });
             kit::status_dot(&p, Pos2::new(item.right() - 16.0, item.center().y), 4.0, &inst.observed, time);
             if resp.clicked() {
                 clicked = Some(inst.id.clone());
@@ -2881,8 +2881,8 @@ impl App {
             Stroke::new(1.0, if ip_hovered { ACCENT().gamma_multiply(0.75) } else { BORDER() }),
             StrokeKind::Inside,
         );
-        txt(&p, Pos2::new(ip_box.left() + 12.0, ip_box.top() + 10.0), Align2::LEFT_TOP, "本机虚拟 IPv4", FONT_XS, DIM());
-        mono(&p, Pos2::new(ip_box.left() + 12.0, ip_box.bottom() - 12.0), Align2::LEFT_BOTTOM, &ip_display, FONT_LG, if ip_clean.is_empty() { DIM() } else { TEXT() });
+        txt(&p, Pos2::new(ip_box.left() + 12.0, ip_box.top() + 9.0), Align2::LEFT_TOP, "本机虚拟 IPv4", FONT_XS, DIM());
+        mono(&p, Pos2::new(ip_box.left() + 12.0, ip_box.bottom() - 9.0), Align2::LEFT_BOTTOM, &ip_display, FONT_LG, if ip_clean.is_empty() { DIM() } else { TEXT() });
         if !ip_clean.is_empty() {
             let copy_r = Rect::from_center_size(Pos2::new(ip_box.right() - 18.0, ip_box.center().y), Vec2::splat(15.0));
             icons::draw(&p, icons::Icon::Copy, copy_r, if ip_hovered { ACCENT() } else { MUTED() });
@@ -3077,13 +3077,13 @@ impl App {
                     let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_owned());
                     txt_bold(p, av, Align2::CENTER_CENTER, &initial, FONT_BASE, accent);
                     let name_chars = (((cw - 34.0) / 7.5) as usize).max(5);
-                    txt_bold(p, Pos2::new(pos + 32.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, name_chars), FONT_BODY, TEXT());
+                    txt_bold(p, Pos2::new(pos + 32.0, row.top() + 9.0), Align2::LEFT_TOP, truncate(&name, name_chars), FONT_BODY, TEXT());
                     let id_text = if peer.id.is_empty() {
                         peer.version.clone()
                     } else {
                         format!("et-{}", truncate(&peer.id, 8))
                     };
-                    mono(p, Pos2::new(pos + 32.0, row.bottom() - 10.0), Align2::LEFT_BOTTOM, id_text, FONT_XS, DIM());
+                    mono(p, Pos2::new(pos + 32.0, row.bottom() - 9.0), Align2::LEFT_BOTTOM, id_text, FONT_XS, DIM());
                 }
                 PeerCol::Ipv4 => mono(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.ip.is_empty() { "—" } else { &peer.ip }, max_chars), FONT_BASE, MUTED()),
                 PeerCol::Cidr => mono(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.cidr.is_empty() { "—" } else { &peer.cidr }, max_chars), FONT_SM, DIM()),
@@ -3218,7 +3218,7 @@ impl App {
         let peers = self.peers.clone();
         for i in idxs {
             let peer = &peers[i];
-            let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::click());
+            let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::click());
             if resp.hovered() {
                 p.rect_filled(row, CornerRadius::ZERO, HOVER_WEAK().gamma_multiply(0.55));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
