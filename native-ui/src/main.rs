@@ -4629,7 +4629,7 @@ impl App {
             }
             ui.add_space(6.0);
             ui.label(
-                RichText::new(format!("EasyTier 原生客户端 {VERSION}"))
+                RichText::new(format!("{} {VERSION}", i18n::t("EasyTier 原生客户端", "EasyTier Native Client")))
                     .size(FONT_XS)
                     .color(DIM()),
             );
@@ -5523,14 +5523,14 @@ impl App {
                     secret_visible = !secret_visible;
                 }
             });
-            changed |= text_row(ui, "主机名", &mut cfg.hostname, "本机在虚拟网中的名称");
+            changed |= text_row(ui, i18n::t("主机名", "Hostname"), &mut cfg.hostname, i18n::t("本机在虚拟网中的名称", "Display hostname on the virtual network"));
 
-            section_title(ui, "组网与地址");
+            section_title(ui, i18n::t("组网与地址", "Networking & Address"));
             ui.horizontal(|ui| {
-                form_label(ui, "组网方式");
+                form_label(ui, i18n::t("组网方式", "Mode"));
                 let method = if cfg.networking_method == 2 { 1 } else { 0 };
                 if let Some(picked) =
-                    kit::segmented(ui, "config-method", &["指定节点", "独立网络"], method)
+                    kit::segmented(ui, "config-method", &[i18n::t("指定节点", "Peers"), i18n::t("独立网络", "Standalone")], method)
                 {
                     cfg.networking_method = if picked == 1 { 2 } else { 1 };
                     changed = true;
@@ -5538,16 +5538,16 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(if cfg.networking_method == 2 {
-                        "仅监听，其他节点主动接入"
+                        i18n::t("仅监听，其他节点主动接入", "Listen only; wait for incoming peers")
                     } else {
-                        "主动连接公共服务器或指定节点"
+                        i18n::t("主动连接公共服务器或指定节点", "Connect to public servers or specified peers")
                     })
                     .size(FONT_XS)
                     .color(DIM()),
                 );
             });
             if cfg.networking_method != 2 {
-                let toggle = if self.peer_urls_open { "收起" } else { "展开" };
+                let toggle = if self.peer_urls_open { i18n::t("收起", "Collapse") } else { i18n::t("展开", "Expand") };
                 ui.horizontal(|ui| {
                     ui.add_space(FORM_LABEL_W);
                     let chevron = if self.peer_urls_open {
@@ -5556,7 +5556,8 @@ impl App {
                         icons::Icon::ChevronDown
                     };
                     let label = format!(
-                        "公共服务器 {} · {toggle}",
+                        "{} {} · {toggle}",
+                        i18n::t("公共服务器", "Peer Nodes"),
                         cfg.peer_urls.len()
                     );
                     if kit::button(
@@ -5570,7 +5571,7 @@ impl App {
                     {
                         self.peer_urls_open = !self.peer_urls_open;
                     }
-                    if kit::button(ui, kit::Btn::new("浏览公共节点").height(CONTROL_H_SM))
+                    if kit::button(ui, kit::Btn::new(i18n::t("浏览公共节点", "Browse Public Nodes")).height(CONTROL_H_SM))
                         .clicked()
                     {
                         open_picker = true;
@@ -5591,7 +5592,7 @@ impl App {
             }
 
             ui.horizontal(|ui| {
-                form_label(ui, "虚拟 IPv4");
+                form_label(ui, i18n::t("虚拟 IPv4", "Virtual IPv4"));
                 let w = (ui.available_width() - 218.0).max(110.0);
                 changed |= ui
                     .add_sized(
@@ -5599,7 +5600,7 @@ impl App {
                         egui::TextEdit::singleline(&mut cfg.virtual_ipv4)
                             .interactive(!cfg.dhcp)
                             .hint_text(if cfg.dhcp {
-                                "由 DHCP 自动分配"
+                                i18n::t("由 DHCP 自动分配", "Assigned automatically by DHCP")
                             } else {
                                 "10.126.126.1"
                             }),
@@ -5623,11 +5624,11 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if kit::button(
                         ui,
-                        kit::Btn::new("复制")
+                        kit::Btn::new(i18n::t("复制", "Copy"))
                             .kind(kit::BtnKind::Ghost)
                             .icon(icons::Icon::Copy)
                             .height(CONTROL_H_SM)
-                            .tip("复制当前实际虚拟 IP"),
+                            .tip(i18n::t("复制当前实际虚拟 IP", "Copy current virtual IP")),
                     )
                     .clicked()
                     {
@@ -5636,9 +5637,9 @@ impl App {
                 });
             });
 
-            section_title(ui, "实例与运行");
+            section_title(ui, i18n::t("实例与运行", "Runtime & Service"));
             ui.horizontal(|ui| {
-                form_label(ui, "RPC 端口");
+                form_label(ui, i18n::t("RPC 端口", "RPC Port"));
                 changed |= ui
                     .add_sized(
                         [96.0, FORM_ROW_H],
@@ -5646,23 +5647,23 @@ impl App {
                     )
                     .changed();
                 ui.add_space(6.0);
-                ui.label(RichText::new("远程管理门户端口").size(FONT_XS).color(DIM()));
+                ui.label(RichText::new(i18n::t("远程管理门户端口", "Local / remote RPC portal port")).size(FONT_XS).color(DIM()));
             });
             ui.horizontal(|ui| {
-                form_label(ui, "开机自启");
+                form_label(ui, i18n::t("开机自启", "Auto-Start"));
                 if kit::switch(ui, auto_start) {
                     auto_start = !auto_start;
                     changed = true;
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("随系统启动自动运行该网络")
+                    RichText::new(i18n::t("随系统启动自动运行该网络", "Start this network automatically on boot"))
                         .size(FONT_XS)
                         .color(DIM()),
                 );
             });
             ui.horizontal(|ui| {
-                form_label(ui, "远程管理");
+                form_label(ui, i18n::t("远程管理", "Remote RPC"));
                 if kit::switch(ui, remote) {
                     remote = !remote;
                     if remote && whitelist.trim().is_empty() {
@@ -5674,7 +5675,7 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("通过虚拟网访问本机 RPC 门户")
+                    RichText::new(i18n::t("通过虚拟网访问本机 RPC 门户", "Allow accessing RPC portal over virtual LAN"))
                         .size(FONT_XS)
                         .color(DIM()),
                 );
@@ -5682,25 +5683,25 @@ impl App {
             if remote {
                 changed |= text_row(
                     ui,
-                    "RPC 白名单",
+                    i18n::t("RPC 白名单", "RPC Whitelist"),
                     &mut whitelist,
-                    "EasyTier 虚拟网段，如 10.126.126.0/24（逗号分隔）",
+                    i18n::t("EasyTier 虚拟网段，如 10.126.126.0/24（逗号分隔）", "Allowed CIDRs, e.g. 10.126.126.0/24 (comma-separated)"),
                 );
                 ui.horizontal(|ui| {
                     ui.add_space(FORM_LABEL_W);
                     if !vip_now.is_empty() && remote_port > 0 {
                         ui.label(
-                            RichText::new(format!("远端 RPC 地址：{vip_now}:{remote_port}"))
+                            RichText::new(format!("{}{vip_now}:{remote_port}", i18n::t("远端 RPC 地址：", "Remote RPC: ")))
                                 .size(FONT_SM)
                                 .color(MUTED()),
                         );
                         if kit::button(
                             ui,
-                            kit::Btn::new("复制")
+                            kit::Btn::new(i18n::t("复制", "Copy"))
                                 .kind(kit::BtnKind::Ghost)
                                 .icon(icons::Icon::Copy)
                                 .height(CONTROL_H_SM)
-                                .tip("复制远端可访问的 RPC 地址"),
+                                .tip(i18n::t("复制远端可访问的 RPC 地址", "Copy remote RPC address")),
                         )
                         .clicked()
                         {
@@ -5708,7 +5709,7 @@ impl App {
                         }
                     } else {
                         ui.label(
-                            RichText::new("启动网络获取虚拟 IP 后，远端可用 虚拟IP:RPC端口 访问")
+                            RichText::new(i18n::t("启动网络获取虚拟 IP 后，远端可用 虚拟IP:RPC端口 访问", "Start network to obtain Virtual IP for remote RPC"))
                                 .size(FONT_XS)
                                 .color(DIM()),
                         );
@@ -5717,18 +5718,19 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(FORM_LABEL_W);
                     ui.label(
-                        RichText::new(
+                        RichText::new(i18n::t(
                             "门户监听 0.0.0.0，仅白名单网段可访问；修改后需保存并重启网络生效。",
-                        )
+                            "Listens on 0.0.0.0 for whitelisted CIDRs only; save and restart network to apply.",
+                        ))
                         .size(FONT_XS)
                         .color(DIM()),
                     );
                 });
             }
             ui.horizontal(|ui| {
-                form_label(ui, "内核日志");
+                form_label(ui, i18n::t("内核日志", "Core Log Level"));
                 let levels = [
-                    ("默认", ""),
+                    (i18n::t("默认", "Default"), ""),
                     ("off", "off"),
                     ("error", "error"),
                     ("warn", "warn"),
@@ -5756,9 +5758,9 @@ impl App {
                 .add(
                     egui::Button::new(
                         RichText::new(if show_advanced {
-                            "收起高级设置"
+                            i18n::t("收起高级设置", "Hide Advanced Settings")
                         } else {
-                            "展开高级设置"
+                            i18n::t("展开高级设置", "Show Advanced Settings")
                         })
                         .size(FONT_SM)
                         .color(MUTED()),
@@ -5981,16 +5983,16 @@ impl App {
                 .add(
                     egui::Button::new(
                         RichText::new(if toml_open {
-                            "收起 TOML 源码"
+                            i18n::t("收起 TOML 源码", "Hide TOML Source")
                         } else {
-                            "查看 / 编辑 TOML"
+                            i18n::t("查看 / 编辑 TOML", "View / Edit TOML")
                         })
                         .size(FONT_SM)
                         .color(MUTED()),
                     )
                     .frame(false),
                 )
-                .on_hover_text("直接粘贴完整 TOML，编辑后自动同步到表单")
+                .on_hover_text(i18n::t("直接粘贴完整 TOML，编辑后自动同步到表单", "Edit raw TOML directly; changes sync back to the form"))
                 .clicked()
             {
                 toml_open = !toml_open;
@@ -6006,12 +6008,15 @@ impl App {
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("TOML 源码").size(FONT_LG).strong().color(TEXT()));
+                    ui.label(RichText::new(i18n::t("TOML 源码", "TOML Source")).size(FONT_LG).strong().color(TEXT()));
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("编辑后自动同步到上方表单；高级设置未覆盖的参数会原样保留")
-                            .size(FONT_XS)
-                            .color(DIM()),
+                        RichText::new(i18n::t(
+                            "编辑后自动同步到上方表单；高级设置未覆盖的参数会原样保留",
+                            "Syncs to the form automatically; extra keys are preserved",
+                        ))
+                        .size(FONT_XS)
+                        .color(DIM()),
                     );
                 });
                 ui.add_space(6.0);
@@ -6019,7 +6024,7 @@ impl App {
                     .code_editor()
                     .desired_rows(16)
                     .desired_width(f32::INFINITY)
-                    .hint_text("在此粘贴或编辑完整 TOML");
+                    .hint_text(i18n::t("在此粘贴或编辑完整 TOML", "Paste or edit TOML here"));
                 let resp = ui.add(editor);
                 if resp.changed() {
                     toml_edited = true;
@@ -6034,11 +6039,11 @@ impl App {
                 }
                 if let Some(err) = &toml_error {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format!("解析失败：{err}")).size(FONT_SM).color(ERR()));
+                    ui.label(RichText::new(format!("{}{err}", i18n::t("解析失败：", "Parse error: "))).size(FONT_SM).color(ERR()));
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if kit::button(ui, kit::Btn::new("应用到表单")).clicked() {
+                    if kit::button(ui, kit::Btn::new(i18n::t("应用到表单", "Apply to Form"))).clicked() {
                         toml_edited = true;
                         match apply_toml_draft(&toml_draft, &inst.id, &mut cfg) {
                             Ok(extra) => {
@@ -6049,7 +6054,7 @@ impl App {
                             Err(e) => toml_error = Some(e),
                         }
                     }
-                    if kit::button(ui, kit::Btn::new("用表单刷新 TOML")).clicked() {
+                    if kit::button(ui, kit::Btn::new(i18n::t("用表单刷新 TOML", "Refresh from Form"))).clicked() {
                         toml_draft = config::encode_with_extras(&cfg, &toml_extra, true);
                         toml_error = None;
                         toml_edited = true;

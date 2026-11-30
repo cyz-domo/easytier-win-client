@@ -39,6 +39,33 @@ pub fn current_version() -> &'static str {
     crate::VERSION.trim_start_matches('v')
 }
 
+fn format_api_error(err: ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(403, _) | ureq::Error::Status(429, _) => crate::i18n::t(
+            "GitHub API 请求频率受限 (403)：当前出口 IP 已达限额，请稍后重试或切换代理节点",
+            "GitHub API rate limit reached (403). Try again later or switch proxy node.",
+        )
+        .to_owned(),
+        ureq::Error::Status(404, _) => crate::i18n::t(
+            "尚未发布客户端更新版本",
+            "No client updates published yet.",
+        )
+        .to_owned(),
+        ureq::Error::Status(code, _) => {
+            if crate::i18n::is_en() {
+                format!("Update check failed (HTTP {code})")
+            } else {
+                format!("检查客户端更新失败（HTTP {code}）")
+            }
+        }
+        ureq::Error::Transport(_) => crate::i18n::t(
+            "无法连接 GitHub，请检查网络或上方代理设置",
+            "Cannot reach GitHub. Check your network or proxy settings.",
+        )
+        .to_owned(),
+    }
+}
+
 pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
     let proxy = resolve_proxy(proxy);
     let agent = settings::build_agent(&proxy)?;
@@ -48,9 +75,11 @@ pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
         .set("User-Agent", "easytier-native-client")
         .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| format!("查询客户端版本失败：{e}"))?
+        .map_err(format_api_error)?
         .into_string()
-        .map_err(|e| format!("读取版本列表失败：{e}"))?;
+        .map_err(|_| {
+            crate::i18n::t("读取版本列表失败", "Failed to read release list").to_owned()
+        })?;
     let releases: Vec<Value> =
         serde_json::from_str(&body).map_err(|e| format!("解析版本列表失败：{e}"))?;
     let Some(release) = releases.iter().find(|r| {
