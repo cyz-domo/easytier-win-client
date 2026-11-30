@@ -802,6 +802,9 @@ struct App {
     session_rx: f64,
     session_tx: f64,
     last_counters: Option<(f64, f64, Instant)>,
+    traffic_store: std::collections::HashMap<String, settings::TrafficSnapshot>,
+    traffic_resume: Option<(f64, f64)>,
+    traffic_saved_at: Instant,
     prev_running: bool,
     logs: Vec<LogEntry>,
     log_filter: LogFilter,
@@ -938,6 +941,9 @@ impl App {
             session_rx: 0.0,
             session_tx: 0.0,
             last_counters: None,
+            traffic_store: settings::read_traffic(),
+            traffic_resume: None,
+            traffic_saved_at: Instant::now(),
             prev_running: false,
             logs: Vec::new(),
             log_filter: LogFilter::All,
@@ -971,6 +977,9 @@ impl App {
             gate,
         };
         let _ = app.actions.send(service::Action::AutostartGet);
+        if let Some(id) = app.active.clone() {
+            app.restore_traffic(&id);
+        }
         app
     }
 
@@ -1006,6 +1015,8 @@ impl App {
         self.session_rx = 0.0;
         self.session_tx = 0.0;
         self.last_counters = None;
+        self.traffic_resume = None;
+        self.restore_traffic(&id);
         self.prev_running = false;
         self.logs.clear();
         self.config_dirty = false;
@@ -1068,7 +1079,23 @@ impl App {
         let rx_total: f64 = self.peers.iter().map(|p| p.rx).sum();
         let tx_total: f64 = self.peers.iter().map(|p| p.tx).sum();
         let now = Instant::now();
-        if let Some((prev_rx, prev_tx, at)) = self.last_counters {
+        if self.last_counters.is_none() && self.traffic_resume.is_none() {
+            // First sample of this session: peer counters are cumulative for
+            // the current core session, so they already cover the traffic
+            // that happened before this UI started.
+            self.session_rx = rx_total;
+            self.session_tx = tx_total;
+        } else if let Some((last_rx, last_tx)) = self.traffic_resume.take() {
+            if rx_total + tx_total >= last_rx + last_tx {
+                self.session_rx += (rx_total - last_rx).max(0.0);
+                self.session_tx += (tx_total - last_tx).max(0.0);
+            } else {
+                // The core restarted while no UI was watching, so the
+                // counters describe a fresh session.
+                self.session_rx = rx_total;
+                self.session_tx = tx_total;
+            }
+        } else if let Some((prev_rx, prev_tx, at)) = self.last_counters {
             let dt = now.duration_since(at).as_secs_f64().max(0.05);
             let drx = (rx_total - prev_rx).max(0.0);
             let dtx = (tx_total - prev_tx).max(0.0);
@@ -1082,13 +1109,45 @@ impl App {
             }
         }
         self.last_counters = Some((rx_total, tx_total, now));
+
+        if let Some(id) = self.active.clone() {
+            if self.active_running() {
+                self.traffic_store.insert(
+                    id,
+                    settings::TrafficSnapshot {
+                        rx: self.session_rx,
+                        tx: self.session_tx,
+                        last_rx: rx_total,
+                        last_tx: tx_total,
+                    },
+                );
+            }
+            if self.traffic_saved_at.elapsed() >= Duration::from_secs(10) {
+                self.traffic_saved_at = Instant::now();
+                settings::write_traffic(&self.traffic_store);
+            }
+        }
     }
 
     fn reset_session(&mut self) {
         self.session_rx = 0.0;
         self.session_tx = 0.0;
         self.last_counters = None;
+        self.traffic_resume = None;
         self.history = zero_history();
+        if let Some(id) = self.active.clone() {
+            if self.traffic_store.remove(&id).is_some() {
+                settings::write_traffic(&self.traffic_store);
+            }
+        }
+    }
+
+    fn restore_traffic(&mut self, id: &str) {
+        if let Some(snap) = self.traffic_store.get(id).copied() {
+            self.session_rx = snap.rx;
+            self.session_tx = snap.tx;
+            self.traffic_resume = Some((snap.last_rx, snap.last_tx));
+        }
     }
 
     fn toast(&mut self, ctx: &egui::Context, message: impl Into<String>, ok: bool) {
@@ -3838,6 +3897,15 @@ impl App {
             txt(&p, Pos2::new(r.left() + 14.0, r.top() + 14.0), Align2::LEFT_TOP, *title, FONT_SM, MUTED());
             txt(&p, Pos2::new(r.left() + 14.0, r.top() + 38.0), Align2::LEFT_TOP, value, FONT_XL, *col);
         }
+        txt(
+            &p,
+            Pos2::new(srow.left(), srow.bottom() + 10.0),
+            Align2::LEFT_TOP,
+            "累计流量按本次网络连接统计，客户端重启后继续累加；折线为最近 60 秒速率",
+            FONT_XS,
+            DIM(),
+        );
+        ui.add_space(24.0);
     }
 
     fn config_tab(&mut self, ui: &mut egui::Ui) {

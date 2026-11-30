@@ -319,6 +319,74 @@ pub fn write_skip_version(version: &str) {
     write_setting("skip_version", serde_json::Value::String(version.to_owned()));
 }
 
+/// Per-instance traffic baseline so the session totals survive a UI restart
+/// (an in-app update relaunches the client). `last_rx`/`last_tx` are the peer
+/// counter sums at save time; the next start adds the gap since then.
+#[derive(Clone, Copy, Default)]
+pub struct TrafficSnapshot {
+    pub rx: f64,
+    pub tx: f64,
+    pub last_rx: f64,
+    pub last_tx: f64,
+}
+
+fn traffic_path() -> PathBuf {
+    ui_settings_path().with_file_name("traffic.json")
+}
+
+pub fn read_traffic() -> std::collections::HashMap<String, TrafficSnapshot> {
+    let mut map = std::collections::HashMap::new();
+    let Ok(bytes) = std::fs::read(traffic_path()) else {
+        return map;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return map;
+    };
+    let Some(entries) = value.as_object() else {
+        return map;
+    };
+    for (id, item) in entries {
+        let num = |key: &str| item.get(key).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        map.insert(
+            id.clone(),
+            TrafficSnapshot {
+                rx: num("rx"),
+                tx: num("tx"),
+                last_rx: num("last_rx"),
+                last_tx: num("last_tx"),
+            },
+        );
+    }
+    map
+}
+
+pub fn write_traffic(map: &std::collections::HashMap<String, TrafficSnapshot>) {
+    let mut entries = serde_json::Map::new();
+    for (id, snap) in map {
+        entries.insert(
+            id.clone(),
+            serde_json::json!({
+                "rx": snap.rx,
+                "tx": snap.tx,
+                "last_rx": snap.last_rx,
+                "last_tx": snap.last_tx,
+            }),
+        );
+    }
+    let path = traffic_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&serde_json::Value::Object(entries)) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            return;
+        }
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
 fn write_setting(key: &str, value: serde_json::Value) {
     let mut settings = load_ui_settings();
     if let Some(obj) = settings.as_object_mut() {
