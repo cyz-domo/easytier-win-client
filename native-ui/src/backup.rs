@@ -17,8 +17,16 @@ use crate::settings;
 const VAULT_SCHEMA: &str = "easytier-vault-v1";
 const DEFAULT_GIST_FILENAME: &str = "easytier-backup.etvault";
 const GIST_DESCRIPTION: &str = "EasyTier Encrypted Network Backup";
-/// Optional build-time GitHub OAuth App Client ID (public, Device Flow enabled).
+/// Default public GitHub OAuth App Client ID (Device Flow enabled, no secret needed).
+const DEFAULT_GITHUB_CLIENT_ID: &str = "Ov23li3mnVV5rtltH3pM";
 const BUILTIN_GITHUB_CLIENT_ID: Option<&str> = option_env!("EASYTIER_GITHUB_CLIENT_ID");
+
+fn builtin_github_client_id() -> &'static str {
+    BUILTIN_GITHUB_CLIENT_ID
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_GITHUB_CLIENT_ID)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Channel {
@@ -113,7 +121,7 @@ impl Default for BackupConfig {
             gist_enabled: false,
             gist_token: String::new(),
             gist_user: String::new(),
-            gist_client_id: BUILTIN_GITHUB_CLIENT_ID.unwrap_or("").to_owned(),
+            gist_client_id: String::new(),
             gist_id: String::new(),
             gist_filename: DEFAULT_GIST_FILENAME.to_owned(),
             last_backup_at: String::new(),
@@ -202,11 +210,6 @@ pub fn load_config() -> BackupConfig {
     } else {
         stored.gist_filename
     };
-    let gist_client_id = if stored.gist_client_id.trim().is_empty() {
-        BUILTIN_GITHUB_CLIENT_ID.unwrap_or("").to_owned()
-    } else {
-        stored.gist_client_id
-    };
     BackupConfig {
         passphrase: unprotect_secret(&stored.passphrase),
         local_enabled: stored.local_enabled,
@@ -218,7 +221,7 @@ pub fn load_config() -> BackupConfig {
         gist_enabled: stored.gist_enabled,
         gist_token: unprotect_secret(&stored.gist_token),
         gist_user: stored.gist_user,
-        gist_client_id,
+        gist_client_id: stored.gist_client_id,
         gist_id: stored.gist_id,
         gist_filename,
         last_backup_at: stored.last_backup_at,
@@ -571,7 +574,7 @@ pub fn effective_github_client_id(cfg: &BackupConfig) -> String {
     if !custom.is_empty() {
         return custom.to_owned();
     }
-    BUILTIN_GITHUB_CLIENT_ID.unwrap_or("").trim().to_owned()
+    builtin_github_client_id().to_owned()
 }
 
 pub fn start_github_device_flow(client_id: &str, proxy: &str) -> Result<DeviceCodeInfo, String> {
