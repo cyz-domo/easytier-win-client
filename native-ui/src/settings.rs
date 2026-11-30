@@ -96,8 +96,8 @@ pub(crate) fn build_url(proxy: &str, raw: &str) -> String {
     }
 }
 
-pub(crate) fn build_agent(proxy: &str) -> Result<ureq::Agent, String> {
-    let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_secs(20));
+fn agent_builder(proxy: &str) -> Result<ureq::AgentBuilder, String> {
+    let mut builder = ureq::AgentBuilder::new();
     if let Some(addr) = proxy.trim().strip_prefix("local:") {
         let addr = addr.trim();
         if !addr.is_empty() {
@@ -105,7 +105,20 @@ pub(crate) fn build_agent(proxy: &str) -> Result<ureq::Agent, String> {
             builder = builder.proxy(proxy);
         }
     }
-    Ok(builder.build())
+    Ok(builder)
+}
+
+pub(crate) fn build_agent(proxy: &str) -> Result<ureq::Agent, String> {
+    Ok(agent_builder(proxy)?.timeout(Duration::from_secs(20)).build())
+}
+
+/// Bulk downloads need a per-read timeout: a whole-request timeout kills slow
+/// but healthy transfers of multi-megabyte installers.
+pub(crate) fn build_download_agent(proxy: &str) -> Result<ureq::Agent, String> {
+    Ok(agent_builder(proxy)?
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60))
+        .build())
 }
 
 pub fn detect_local_proxies() -> Vec<LocalProxy> {

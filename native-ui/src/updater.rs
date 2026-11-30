@@ -130,7 +130,7 @@ pub fn download(
     let dir = updates_dir()?;
     let final_path = dir.join(format!("easytier-native-ui-{}-{}.exe", ARCH, offer.version));
     let part_path = dir.join(format!("easytier-native-ui-{}-{}.part", ARCH, offer.version));
-    let agent = settings::build_agent(&offer.proxy)?;
+    let agent = settings::build_download_agent(&offer.proxy)?;
     let resp = agent
         .get(&settings::build_url(&offer.proxy, &offer.url))
         .set("User-Agent", "easytier-native-client")
