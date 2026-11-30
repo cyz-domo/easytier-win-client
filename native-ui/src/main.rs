@@ -5787,13 +5787,13 @@ impl App {
         if show_advanced {
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("监听与转发").size(FONT_LG).strong().color(TEXT()));
+                ui.label(RichText::new(i18n::t("监听与转发", "Listeners & Forwarding")).size(FONT_LG).strong().color(TEXT()));
                 ui.add_space(6.0);
-                ui.label(RichText::new("监听器").size(FONT_SM).color(MUTED()));
+                ui.label(RichText::new(i18n::t("监听器", "Listeners")).size(FONT_SM).color(MUTED()));
                 changed |= string_list(ui, &mut cfg.listener_urls, "tcp://0.0.0.0:11010");
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("映射监听器（公网地址/NAT 场景，可留空）")
+                    RichText::new(i18n::t("映射监听器（公网地址/NAT 场景，可留空）", "Mapped Listeners (optional, for public IP / NAT)"))
                         .size(FONT_SM)
                         .color(MUTED()),
                 );
@@ -5801,7 +5801,7 @@ impl App {
 
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    changed |= opt_toggle_row(ui, "SOCKS5 服务器", &mut cfg.enable_socks5);
+                    changed |= opt_toggle_row(ui, i18n::t("SOCKS5 服务器", "SOCKS5 Server"), &mut cfg.enable_socks5);
                     if cfg.enable_socks5 == Some(true) {
                         ui.add_space(8.0);
                         changed |= ui
@@ -5815,7 +5815,7 @@ impl App {
                     }
                 });
                 ui.horizontal(|ui| {
-                    if bool_toggle_row(ui, "VPN 门户（WireGuard）", &mut cfg.enable_vpn_portal) {
+                    if bool_toggle_row(ui, i18n::t("VPN 门户（WireGuard）", "VPN Portal (WireGuard)"), &mut cfg.enable_vpn_portal) {
                         changed = true;
                     }
                     if cfg.enable_vpn_portal {
@@ -5833,12 +5833,12 @@ impl App {
                 if cfg.enable_vpn_portal {
                     changed |= text_row(
                         ui,
-                        "客户端网段",
+                        i18n::t("客户端网段", "Client Subnet"),
                         &mut cfg.vpn_portal_client_network_addr,
                         "10.14.14.0",
                     );
                     ui.horizontal(|ui| {
-                        form_label(ui, "网段前缀");
+                        form_label(ui, i18n::t("网段前缀", "Prefix Len"));
                         changed |= ui
                             .add_sized(
                                 [52.0, FORM_ROW_H],
@@ -5851,29 +5851,29 @@ impl App {
                 }
 
                 ui.add_space(8.0);
-                ui.label(RichText::new("端口转发").size(FONT_SM).color(MUTED()));
+                ui.label(RichText::new(i18n::t("端口转发", "Port Forwards")).size(FONT_SM).color(MUTED()));
                 changed |= port_forwards_editor(ui, &mut cfg.port_forwards);
             });
 
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("路由与子网").size(FONT_LG).strong().color(TEXT()));
+                ui.label(RichText::new(i18n::t("路由与子网", "Routes & Subnets")).size(FONT_LG).strong().color(TEXT()));
                 ui.add_space(6.0);
-                ui.label(RichText::new("子网代理").size(FONT_SM).color(MUTED()));
+                ui.label(RichText::new(i18n::t("子网代理", "Proxy CIDRs")).size(FONT_SM).color(MUTED()));
                 changed |= string_list(ui, &mut cfg.proxy_cidrs, "10.0.0.0/24");
                 ui.add_space(6.0);
-                if bool_toggle_row(ui, "手动路由", &mut cfg.enable_manual_routes) {
+                if bool_toggle_row(ui, i18n::t("手动路由", "Manual Routes"), &mut cfg.enable_manual_routes) {
                     changed = true;
                 }
                 if cfg.enable_manual_routes {
                     changed |= string_list(ui, &mut cfg.routes, "192.168.0.0/16");
                 }
-                ui.label(RichText::new("出口节点").size(FONT_SM).color(MUTED()));
+                ui.label(RichText::new(i18n::t("出口节点", "Exit Nodes")).size(FONT_SM).color(MUTED()));
                 changed |= string_list(ui, &mut cfg.exit_nodes, "10.144.144.1");
-                changed |= opt_toggle_row(ui, "启用出口节点", &mut cfg.enable_exit_node);
+                changed |= opt_toggle_row(ui, i18n::t("启用出口节点", "Enable Exit Node"), &mut cfg.enable_exit_node);
                 changed |= opt_toggle_row(
                     ui,
-                    "中继白名单",
+                    i18n::t("中继白名单", "Relay Whitelist"),
                     &mut cfg.enable_relay_network_whitelist,
                 );
                 if cfg.enable_relay_network_whitelist == Some(true) {
@@ -5883,70 +5883,73 @@ impl App {
 
             ui.add_space(8.0);
             card_frame().show(ui, |ui| {
-                ui.label(RichText::new("协议与性能").size(FONT_LG).strong().color(TEXT()));
+                ui.label(RichText::new(i18n::t("协议与性能", "Protocols & Performance")).size(FONT_LG).strong().color(TEXT()));
                 ui.add_space(6.0);
                 ui.columns(2, |cols| {
-                    changed |= bool_toggle_row(&mut cols[0], "延迟优先", &mut cfg.latency_first);
-                    changed |= opt_toggle_row(&mut cols[1], "多线程", &mut cfg.multi_thread);
-                    changed |= opt_toggle_row(&mut cols[0], "禁用 P2P", &mut cfg.disable_p2p);
-                    changed |= opt_toggle_row(&mut cols[1], "仅 P2P", &mut cfg.p2p_only);
-                    changed |= opt_toggle_row(&mut cols[0], "懒建立 P2P", &mut cfg.lazy_p2p);
-                    changed |= opt_toggle_row(&mut cols[1], "需要 P2P", &mut cfg.need_p2p);
+                    changed |= bool_toggle_row(&mut cols[0], i18n::t("延迟优先", "Latency First"), &mut cfg.latency_first);
+                    changed |= opt_toggle_row(&mut cols[1], i18n::t("多线程", "Multi-Thread"), &mut cfg.multi_thread);
+                    changed |= opt_toggle_row(&mut cols[0], i18n::t("禁用 P2P", "Disable P2P"), &mut cfg.disable_p2p);
+                    changed |= opt_toggle_row(&mut cols[1], i18n::t("仅 P2P", "P2P Only"), &mut cfg.p2p_only);
+                    changed |= opt_toggle_row(&mut cols[0], i18n::t("懒建立 P2P", "Lazy P2P"), &mut cfg.lazy_p2p);
+                    changed |= opt_toggle_row(&mut cols[1], i18n::t("需要 P2P", "Need P2P"), &mut cfg.need_p2p);
                     changed |= opt_toggle_row(
                         &mut cols[0],
-                        "禁用 TCP 打洞",
+                        i18n::t("禁用 TCP 打洞", "Disable TCP Punching"),
                         &mut cfg.disable_tcp_hole_punching,
                     );
                     changed |= opt_toggle_row(
                         &mut cols[1],
-                        "禁用 UDP 打洞",
+                        i18n::t("禁用 UDP 打洞", "Disable UDP Punching"),
                         &mut cfg.disable_udp_hole_punching,
                     );
                     changed |= opt_toggle_row(
                         &mut cols[0],
-                        "禁用对称 NAT 打洞",
+                        i18n::t("禁用对称 NAT 打洞", "Disable Sym NAT Punch"),
                         &mut cfg.disable_sym_hole_punching,
                     );
-                    changed |= opt_toggle_row(&mut cols[1], "禁用 UPnP", &mut cfg.disable_upnp);
-                    changed |= opt_toggle_row(&mut cols[0], "KCP 代理", &mut cfg.enable_kcp_proxy);
+                    changed |= opt_toggle_row(&mut cols[1], i18n::t("禁用 UPnP", "Disable UPnP"), &mut cfg.disable_upnp);
+                    changed |= opt_toggle_row(&mut cols[0], i18n::t("KCP 代理", "KCP Proxy"), &mut cfg.enable_kcp_proxy);
                     changed |= opt_toggle_row(
                         &mut cols[1],
-                        "禁用 KCP 入站",
+                        i18n::t("禁用 KCP 入站", "Disable KCP Input"),
                         &mut cfg.disable_kcp_input,
                     );
-                    changed |= opt_toggle_row(&mut cols[0], "QUIC 代理", &mut cfg.enable_quic_proxy);
+                    changed |= opt_toggle_row(&mut cols[0], i18n::t("QUIC 代理", "QUIC Proxy"), &mut cfg.enable_quic_proxy);
                     changed |= opt_toggle_row(
                         &mut cols[1],
-                        "禁用 QUIC 入站",
+                        i18n::t("禁用 QUIC 入站", "Disable QUIC Input"),
                         &mut cfg.disable_quic_input,
                     );
-                    changed |= opt_toggle_row(&mut cols[0], "使用 smoltcp", &mut cfg.use_smoltcp);
-                    changed |= opt_toggle_row(&mut cols[1], "无 TUN 模式", &mut cfg.no_tun);
-                    changed |= opt_toggle_row(&mut cols[0], "绑定物理设备", &mut cfg.bind_device);
+                    changed |= opt_toggle_row(&mut cols[0], i18n::t("使用 smoltcp", "Use smoltcp"), &mut cfg.use_smoltcp);
+                    changed |= opt_toggle_row(&mut cols[1], i18n::t("无 TUN 模式", "No TUN Mode"), &mut cfg.no_tun);
+                    changed |= opt_toggle_row(&mut cols[0], i18n::t("绑定物理设备", "Bind Device"), &mut cfg.bind_device);
                     changed |= opt_toggle_row(
                         &mut cols[1],
-                        "系统转发",
+                        i18n::t("系统转发", "System Forward"),
                         &mut cfg.proxy_forward_by_system,
                     );
-                    changed |= opt_toggle_row(&mut cols[0], "禁用加密", &mut cfg.disable_encryption);
-                    changed |= opt_toggle_row(&mut cols[1], "禁用 IPv6", &mut cfg.disable_ipv6);
-                    changed |= opt_toggle_row(&mut cols[0], "私有模式", &mut cfg.enable_private_mode);
+                    changed |= opt_toggle_row(&mut cols[0], i18n::t("禁用加密", "Disable Encryption"), &mut cfg.disable_encryption);
+                    changed |= opt_toggle_row(&mut cols[1], i18n::t("禁用 IPv6", "Disable IPv6"), &mut cfg.disable_ipv6);
+                    changed |= opt_toggle_row(&mut cols[0], i18n::t("私有模式", "Private Mode"), &mut cfg.enable_private_mode);
                     changed |= opt_toggle_row(
                         &mut cols[1],
-                        "转发全部 Peer RPC",
+                        i18n::t("转发全部 Peer RPC", "Relay All Peer RPC"),
                         &mut cfg.relay_all_peer_rpc,
                     );
                     changed |= opt_toggle_row(
                         &mut cols[0],
-                        "UDP 广播中继",
+                        i18n::t("UDP 广播中继", "UDP Broadcast Relay"),
                         &mut cfg.enable_udp_broadcast_relay,
                     );
                     changed |= opt_toggle_row(&mut cols[1], "Magic DNS", &mut cfg.enable_magic_dns);
                 });
                 ui.label(
-                    RichText::new("UDP 广播中继仅 Windows；Magic DNS 会修改系统 DNS")
-                        .size(FONT_SM)
-                        .color(DIM()),
+                    RichText::new(i18n::t(
+                        "UDP 广播中继仅 Windows；Magic DNS 会修改系统 DNS",
+                        "UDP Broadcast Relay is Windows-only; Magic DNS modifies system DNS",
+                    ))
+                    .size(FONT_SM)
+                    .color(DIM()),
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -5963,10 +5966,10 @@ impl App {
                         changed = true;
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new("0 = 内核默认").size(FONT_XS).color(DIM()));
+                    ui.label(RichText::new(i18n::t("0 = 内核默认", "0 = Core default")).size(FONT_XS).color(DIM()));
                 });
                 ui.horizontal(|ui| {
-                    form_label(ui, "入站限速 B/s");
+                    form_label(ui, i18n::t("入站限速 B/s", "Recv Limit B/s"));
                     let mut limit = cfg.instance_recv_bps_limit.unwrap_or(0);
                     if ui
                         .add_sized(
@@ -5981,10 +5984,10 @@ impl App {
                         changed = true;
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new("0 = 不限速").size(FONT_XS).color(DIM()));
+                    ui.label(RichText::new(i18n::t("0 = 不限速", "0 = Unlimited")).size(FONT_XS).color(DIM()));
                 });
-                changed |= text_row(ui, "TUN 接口名", &mut cfg.dev_name, "留空自动生成");
-                changed |= text_row(ui, "凭据文件", &mut cfg.credential_file, "留空使用默认");
+                changed |= text_row(ui, i18n::t("TUN 接口名", "TUN Device"), &mut cfg.dev_name, i18n::t("留空自动生成", "Leave empty for auto"));
+                changed |= text_row(ui, i18n::t("凭据文件", "Credential File"), &mut cfg.credential_file, i18n::t("留空使用默认", "Leave empty for default"));
             });
         }
 
@@ -6269,9 +6272,9 @@ impl App {
             ui.painter().layout_job(laid)
         };
         let hint = if self.logs.is_empty() {
-            "暂无日志；启动网络后将显示内核日志"
+            i18n::t("暂无日志；启动网络后将显示内核日志", "No logs yet; start network to view core logs")
         } else if shown == 0 {
-            "当前筛选条件下没有日志"
+            i18n::t("当前筛选条件下没有日志", "No logs match the current filter")
         } else {
             ""
         };
@@ -6306,10 +6309,15 @@ impl App {
             // its continuation lines reads as a single log entry.
             let count = shown;
             if count == 0 {
-                self.toast(&ctx, "没有可复制的日志", false);
+                self.toast(&ctx, i18n::t("没有可复制的日志", "No logs to copy"), false);
             } else {
                 ctx.copy_text(text);
-                self.toast(&ctx, format!("已复制 {count} 条日志"), true);
+                let msg = if i18n::is_en() {
+                    format!("Copied {count} log entries")
+                } else {
+                    format!("已复制 {count} 条日志")
+                };
+                self.toast(&ctx, msg, true);
             }
         }
     }
