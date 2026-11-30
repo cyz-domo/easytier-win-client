@@ -2883,7 +2883,7 @@ impl App {
             match dmsg {
                 BackupMsg::DeviceCode(Ok(info)) => {
                     ctx.copy_text(info.user_code.clone());
-                    ctx.open_url(egui::OpenUrl::new_tab(&info.verification_uri));
+                    open_browser(ctx, &info.verification_uri);
                     self.backup_status = Some((
                         format!("设备码 {} 已复制并打开浏览器，请在 GitHub 页面粘贴授权…", info.user_code),
                         true,
@@ -4544,7 +4544,7 @@ impl App {
                                             ui.add_space(8.0);
                                             if kit::button(ui, kit::Btn::new("复制并打开授权页").kind(kit::BtnKind::Primary)).clicked() {
                                                 ctx.copy_text(info.user_code.clone());
-                                                ctx.open_url(egui::OpenUrl::new_tab(&info.verification_uri));
+                                                open_browser(ctx, &info.verification_uri);
                                                 self.toast(ctx, "已复制设备码并打开浏览器", true);
                                             }
                                             if kit::button(ui, kit::Btn::new("取消").kind(kit::BtnKind::Ghost)).clicked() {
@@ -4574,7 +4574,7 @@ impl App {
                                             changed = true;
                                         }
                                         if kit::button(ui, kit::Btn::new("创建 App").kind(kit::BtnKind::Ghost)).clicked() {
-                                            ctx.open_url(egui::OpenUrl::new_tab("https://github.com/settings/developers"));
+                                            open_browser(ctx, "https://github.com/settings/developers");
                                         }
                                     });
                                     ui.add_space(6.0);
@@ -5873,6 +5873,41 @@ fn section_title(ui: &mut egui::Ui, title: &str) {
         );
     }
     ui.add_space(6.0);
+}
+
+fn open_browser(ctx: &egui::Context, url: &str) {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                operation: *const u16,
+                file: *const u16,
+                parameters: *const u16,
+                directory: *const u16,
+                show_cmd: i32,
+            ) -> isize;
+        }
+        let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = ctx;
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1, // SW_SHOWNORMAL
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+    }
 }
 
 fn read_clipboard_text() -> Result<String, String> {
