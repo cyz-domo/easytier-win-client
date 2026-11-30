@@ -12,6 +12,7 @@ use serde_json::json;
 
 mod backup;
 mod config;
+mod i18n;
 mod icons;
 mod kit;
 mod public_nodes;
@@ -58,15 +59,26 @@ enum Tab {
     Settings,
 }
 
-const TABS: [(Tab, &str); 7] = [
-    (Tab::Status, "状态"),
-    (Tab::Traffic, "流量"),
-    (Tab::Peers, "成员"),
-    (Tab::Routes, "路由"),
-    (Tab::Config, "配置"),
-    (Tab::Logs, "日志"),
-    (Tab::Settings, "设置"),
+const NETWORK_TABS: [Tab; 6] = [
+    Tab::Status,
+    Tab::Traffic,
+    Tab::Peers,
+    Tab::Routes,
+    Tab::Config,
+    Tab::Logs,
 ];
+
+fn tab_label(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Status => i18n::t("状态", "Status"),
+        Tab::Traffic => i18n::t("流量", "Traffic"),
+        Tab::Peers => i18n::t("成员", "Peers"),
+        Tab::Routes => i18n::t("路由", "Routes"),
+        Tab::Config => i18n::t("配置", "Config"),
+        Tab::Logs => i18n::t("日志", "Logs"),
+        Tab::Settings => i18n::t("设置", "Settings"),
+    }
+}
 
 fn tab_icon(tab: Tab) -> icons::Icon {
     match tab {
@@ -95,11 +107,15 @@ enum UpdateMsg {
 }
 
 enum BackupMsg {
-    BackedUp(Result<backup::BackupOutcome, String>),
+    BackedUp {
+        auto_triggered: bool,
+        result: Result<backup::BackupRunResult, String>,
+    },
     Restored {
         channel: backup::Channel,
         replace: bool,
-        result: Result<backup::VaultPayload, String>,
+        then_backup: bool,
+        result: Result<(backup::VaultPayload, backup::VaultEnvelope), String>,
     },
     DeviceCode(Result<backup::DeviceCodeInfo, String>),
     DeviceToken(Result<(String, String), String>),
@@ -840,6 +856,7 @@ struct App {
     style_light: egui::Style,
     light: bool,
     theme_mode: theme::Mode,
+    lang: i18n::Lang,
     toml_open: bool,
     toml_editor: String,
     toml_error: Option<String>,
@@ -867,6 +884,8 @@ struct App {
     backup_device_code: Option<backup::DeviceCodeInfo>,
     backup_device_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     backup_device_rx: Option<Receiver<BackupMsg>>,
+    backup_conflict: Option<backup::RemoteMeta>,
+    auto_backup_due: Option<Instant>,
     actions: Sender<service::Action>,
     events: Receiver<service::Event>,
     #[cfg(windows)]
@@ -916,6 +935,8 @@ impl App {
             .map(|value| theme::Mode::parse(&value))
             .unwrap_or(theme::Mode::System);
         let light = theme::apply(&cc.egui_ctx, theme_mode, &style_dark, &style_light);
+        let lang = i18n::Lang::parse(&settings::read_language());
+        i18n::set(lang);
         let (icon_w, icon_h, icon_rgba) = app_icon();
         let icon_tex = cc.egui_ctx.load_texture(
             "app-icon",
@@ -990,6 +1011,7 @@ impl App {
             style_light,
             light,
             theme_mode,
+            lang,
             toml_open: false,
             toml_editor: String::new(),
             toml_error: None,
@@ -1017,6 +1039,8 @@ impl App {
             backup_device_code: None,
             backup_device_cancel: None,
             backup_device_rx: None,
+            backup_conflict: None,
+            auto_backup_due: None,
             actions,
             events,
             #[cfg(windows)]
@@ -1648,9 +1672,6 @@ impl App {
         let Some(inst) = self.active_instance().cloned() else {
             return;
         };
-        if self.instances.len() <= 1 {
-            return;
-        }
         self.confirm_delete = Some((inst.id, inst.name));
     }
 
@@ -1658,9 +1679,6 @@ impl App {
         let Some((id, _name)) = self.confirm_delete.take() else {
             return;
         };
-        if self.instances.len() <= 1 {
-            return;
-        }
         self.busy = Some("删除中…");
         let _ = self.actions.send(service::Action::Remove { id });
     }
@@ -2255,6 +2273,16 @@ impl App {
                 }
                 service::Event::Action(result) => {
                     self.busy = None;
+                    if result.ok
+                        && self.backup_cfg.auto_backup
+                        && !self.backup_cfg.passphrase.trim().is_empty()
+                        && matches!(
+                            result.label.as_str(),
+                            "保存配置" | "新建实例" | "删除实例"
+                        )
+                    {
+                        self.auto_backup_due = Some(Instant::now() + Duration::from_secs(3));
+                    }
                     if !result.ok && result.label == "保存配置" {
                         self.config_dirty = true;
                     }
@@ -2364,7 +2392,7 @@ impl App {
         txt(&p, vpill.center(), Align2::CENTER_CENTER, VERSION, FONT_XS, MUTED());
 
         ui.add_space(10.0);
-        ui.add_sized([w, CONTROL_H], egui::TextEdit::singleline(&mut self.search).hint_text("搜索网络"));
+        ui.add_sized([w, CONTROL_H], egui::TextEdit::singleline(&mut self.search).hint_text(i18n::t("搜索网络", "Search networks")));
         ui.add_space(12.0);
 
         let time = ui.input(|i| i.time);
@@ -2376,11 +2404,15 @@ impl App {
             .filter(|i| query.is_empty() || i.name.to_lowercase().contains(&query))
             .collect();
         let count_label = if query.is_empty() {
-            format!("{} 个", instances.len())
+            if i18n::is_en() {
+                format!("{}", instances.len())
+            } else {
+                format!("{} 个", instances.len())
+            }
         } else {
-            format!("{}/{} 个", visible.len(), instances.len())
+            format!("{}/{}", visible.len(), instances.len())
         };
-        txt(&p, Pos2::new(lab.left() + 2.0, lab.center().y), Align2::LEFT_CENTER, "网络", FONT_SM, DIM());
+        txt(&p, Pos2::new(lab.left() + 2.0, lab.center().y), Align2::LEFT_CENTER, i18n::t("网络", "NETWORKS"), FONT_SM, DIM());
         txt(&p, Pos2::new(lab.right() - 2.0, lab.center().y), Align2::RIGHT_CENTER, count_label, FONT_XS, DIM());
 
         let active = self.active.clone();
@@ -2427,22 +2459,72 @@ impl App {
         }
         if let Some(id) = clicked {
             self.set_active(id);
+            if self.tab == Tab::Settings {
+                self.tab = Tab::Status;
+            }
         }
 
         if self.instances.is_empty() {
             let (empty, _) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::hover());
             let message = if let Some(err) = &self.service_error {
-                format!("服务不可用\n{err}")
+                format!("{}\n{err}", i18n::t("服务不可用", "Service unavailable"))
             } else if self.service_running {
-                "暂无网络实例".to_owned()
+                i18n::t("暂无网络实例", "No networks yet").to_owned()
             } else {
-                "正在连接后台服务…".to_owned()
+                i18n::t("正在连接后台服务…", "Connecting to service…").to_owned()
             };
             txt(&p, Pos2::new(empty.left() + 4.0, empty.top()), Align2::LEFT_TOP, message, FONT_SM, DIM());
         }
 
-        let rest = (ui.available_height() - 100.0).max(0.0);
+        let rest = (ui.available_height() - 144.0).max(0.0);
         ui.allocate_space(Vec2::new(w, rest));
+
+        // Global Settings entry decoupled from per-network tabs
+        let settings_active = self.tab == Tab::Settings;
+        let (srect, sresp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+        if sresp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if settings_active {
+            p.rect_filled(srect, CornerRadius::same(RADIUS), CARD());
+            p.rect_stroke(
+                srect,
+                CornerRadius::same(RADIUS),
+                Stroke::new(1.0, ACCENT().gamma_multiply(0.45)),
+                StrokeKind::Inside,
+            );
+        } else if sresp.hovered() {
+            p.rect_filled(srect, CornerRadius::same(RADIUS), HOVER_WEAK().gamma_multiply(0.65));
+        }
+        icons::draw(
+            &p,
+            icons::Icon::Gear,
+            Rect::from_center_size(Pos2::new(srect.left() + 18.0, srect.center().y), Vec2::splat(15.0)),
+            if settings_active { ACCENT() } else { MUTED() },
+        );
+        if settings_active {
+            txt_bold(
+                &p,
+                Pos2::new(srect.left() + 34.0, srect.center().y),
+                Align2::LEFT_CENTER,
+                i18n::t("全局设置", "Settings"),
+                FONT_BASE,
+                TEXT(),
+            );
+        } else {
+            txt(
+                &p,
+                Pos2::new(srect.left() + 34.0, srect.center().y),
+                Align2::LEFT_CENTER,
+                i18n::t("全局设置", "Settings"),
+                FONT_BASE,
+                MUTED(),
+            );
+        }
+        if sresp.clicked() {
+            self.tab = Tab::Settings;
+        }
+        ui.add_space(8.0);
 
         let (row, _) = ui.allocate_exact_size(Vec2::new(w, CONTROL_H), Sense::hover());
         let bw = (w - 16.0) / 3.0;
@@ -2508,6 +2590,39 @@ impl App {
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
 
+        if self.tab == Tab::Settings {
+            txt_bold(
+                &p,
+                Pos2::new(rect.left() + 2.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                i18n::t("全局设置", "Settings"),
+                FONT_LG,
+                TEXT(),
+            );
+            if self.active_instance().is_some() {
+                let back_w = 96.0;
+                let back_r = Rect::from_min_size(
+                    Pos2::new(rect.right() - back_w - 2.0, rect.center().y - CONTROL_H / 2.0),
+                    Vec2::new(back_w, CONTROL_H),
+                );
+                if kit::button_at(
+                    ui,
+                    ui.make_persistent_id("settings-back"),
+                    back_r,
+                    kit::Btn::new(i18n::t("返回网络", "Back")).width(back_w),
+                )
+                .clicked()
+                {
+                    self.tab = Tab::Status;
+                }
+            }
+            p.line_segment(
+                [Pos2::new(rect.left(), rect.bottom() - 0.5), Pos2::new(rect.right(), rect.bottom() - 0.5)],
+                Stroke::new(1.0, BORDER()),
+            );
+            return;
+        }
+
         let name = self.active_name();
         let (status, _) = self.status_text();
         let observed = self
@@ -2515,18 +2630,18 @@ impl App {
             .map(|i| i.observed.clone())
             .unwrap_or_default();
         let time = ui.input(|i| i.time);
-        let tab_items: Vec<(icons::Icon, &str)> = TABS
+        let tab_items: Vec<(icons::Icon, &str)> = NETWORK_TABS
             .iter()
-            .map(|(tab, label)| (tab_icon(*tab), *label))
+            .map(|tab| (tab_icon(*tab), tab_label(*tab)))
             .collect();
         let total = kit::tab_bar_icons_width(&tab_items);
         let tabs = Rect::from_min_size(
             Pos2::new(rect.right() - total - 2.0, rect.center().y - 16.0),
             Vec2::new(total, 32.0),
         );
-        let selected = TABS.iter().position(|(tab, _)| *tab == self.tab).unwrap_or(0);
+        let selected = NETWORK_TABS.iter().position(|tab| *tab == self.tab).unwrap_or(0);
         if let Some(i) = kit::tab_bar_icons_at(ui, tabs, "main-tabs", &tab_items, selected) {
-            self.tab = TABS[i].0;
+            self.tab = NETWORK_TABS[i];
         }
 
         let btn_w = 104.0;
@@ -2541,13 +2656,13 @@ impl App {
         let label = if let Some(busy) = self.busy {
             busy
         } else if observed == "starting" {
-            "启动中…"
+            i18n::t("启动中…", "Starting…")
         } else if observed == "stopping" {
-            "停止中…"
+            i18n::t("停止中…", "Stopping…")
         } else if running {
-            "停止网络"
+            i18n::t("停止网络", "Stop")
         } else {
-            "启动网络"
+            i18n::t("启动网络", "Start")
         };
         let kind = if running {
             kit::BtnKind::DangerSolid
@@ -2765,7 +2880,7 @@ impl App {
         self.toast(ctx, "已跳过该版本，手动检查仍会提示", true);
     }
 
-    fn start_backup_all(&mut self, ctx: &egui::Context) {
+    fn start_backup_all(&mut self, ctx: &egui::Context, force: bool, auto_triggered: bool) {
         if self.backup_busy {
             return;
         }
@@ -2775,42 +2890,78 @@ impl App {
             .iter()
             .map(backup::BackupInstance::from)
             .collect();
+        if items.is_empty() {
+            if !auto_triggered {
+                self.toast(ctx, i18n::t("当前没有可备份的网络实例", "No networks to back up"), false);
+            }
+            return;
+        }
         let cfg = self.backup_cfg.clone();
         let proxy = self.effective_proxy();
         let (tx, rx) = std::sync::mpsc::channel();
         self.backup_rx = Some(rx);
         self.backup_busy = true;
-        self.backup_status = Some(("正在加密并上传到已启用渠道…".to_owned(), true));
+        if force {
+            self.backup_conflict = None;
+        }
+        if !auto_triggered {
+            self.backup_status = Some((
+                i18n::t("正在加密并上传到已启用渠道…", "Encrypting and uploading to enabled channels…").to_owned(),
+                true,
+            ));
+        }
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let res = backup::backup_all(&cfg, &items, &proxy);
-            let _ = tx.send(BackupMsg::BackedUp(res));
+            let res = backup::backup_all(&cfg, &items, &proxy, force, auto_triggered);
+            let _ = tx.send(BackupMsg::BackedUp {
+                auto_triggered,
+                result: res,
+            });
             repaint.request_repaint();
         });
     }
 
-    fn start_restore(&mut self, ctx: &egui::Context, channel: backup::Channel) {
+    fn start_restore_opts(
+        &mut self,
+        ctx: &egui::Context,
+        channel: backup::Channel,
+        replace: bool,
+        then_backup: bool,
+    ) {
         if self.backup_busy {
             return;
         }
         backup::save_config(&self.backup_cfg);
         let cfg = self.backup_cfg.clone();
         let proxy = self.effective_proxy();
-        let replace = self.backup_restore_replace;
         let (tx, rx) = std::sync::mpsc::channel();
         self.backup_rx = Some(rx);
         self.backup_busy = true;
-        self.backup_status = Some((format!("正在从 {} 下载并解密备份…", channel.label()), true));
+        self.backup_conflict = None;
+        self.backup_status = Some((
+            format!(
+                "{} {}…",
+                i18n::t("正在下载并解密备份：", "Downloading and decrypting from"),
+                channel.label()
+            ),
+            true,
+        ));
         let repaint = ctx.clone();
         std::thread::spawn(move || {
             let result = backup::restore_from(channel, &cfg, &proxy);
             let _ = tx.send(BackupMsg::Restored {
                 channel,
                 replace,
+                then_backup,
                 result,
             });
             repaint.request_repaint();
         });
+    }
+
+    fn start_restore(&mut self, ctx: &egui::Context, channel: backup::Channel) {
+        let replace = self.backup_restore_replace;
+        self.start_restore_opts(ctx, channel, replace, false);
     }
 
     fn start_github_device_login(&mut self, ctx: &egui::Context) {
@@ -2941,13 +3092,49 @@ impl App {
         self.backup_rx = None;
         self.backup_busy = false;
         match msg {
-            BackupMsg::BackedUp(Ok(out)) => {
+            BackupMsg::BackedUp {
+                auto_triggered,
+                result: Ok(backup::BackupRunResult::SkippedUnchanged),
+            } => {
+                if !auto_triggered {
+                    self.toast(ctx, i18n::t("配置无变化，无需重复备份", "No changes to back up"), true);
+                }
+            }
+            BackupMsg::BackedUp {
+                auto_triggered,
+                result: Ok(backup::BackupRunResult::Conflict(meta)),
+            } => {
+                let dev = if meta.device_name.is_empty() {
+                    "其他设备"
+                } else {
+                    meta.device_name.as_str()
+                };
+                let warn = format!(
+                    "检测到云端备份冲突：{} 已有更新版本 v{}（来自 {dev}，{} 个网络），已暂停覆盖",
+                    meta.channel.label(),
+                    meta.revision,
+                    meta.instance_count
+                );
+                self.backup_conflict = Some(meta);
+                self.backup_status = Some((warn.clone(), false));
+                if !auto_triggered || self.tab == Tab::Settings {
+                    self.toast(ctx, warn, false);
+                } else {
+                    self.toast(ctx, "自动备份检测到云端新版本，请前往设置处理冲突", false);
+                }
+            }
+            BackupMsg::BackedUp {
+                auto_triggered,
+                result: Ok(backup::BackupRunResult::Done(out)),
+            } => {
+                self.backup_conflict = None;
                 if let Some(id) = out.new_gist_id {
                     self.backup_cfg.gist_id = id;
                 }
                 let summary = if out.failed.is_empty() {
                     format!(
-                        "已加密备份 {} 个网络到：{}",
+                        "已加密备份 v{}（{} 个网络）到：{}",
+                        out.revision,
                         out.instance_count,
                         out.succeeded.join("、")
                     )
@@ -2971,21 +3158,39 @@ impl App {
                 if !out.succeeded.is_empty() {
                     self.backup_cfg.last_backup_at = out.timestamp;
                     self.backup_cfg.last_backup_summary = summary.clone();
+                    self.backup_cfg.last_synced_revision = out.revision;
+                    self.backup_cfg.last_synced_hash = out.content_hash;
+                    self.backup_cfg.last_synced_device = out.device_name;
                 }
                 backup::save_config(&self.backup_cfg);
                 self.backup_status = Some((summary.clone(), all_ok));
-                self.toast(ctx, summary, all_ok);
+                if !auto_triggered || !all_ok {
+                    self.toast(ctx, summary, all_ok);
+                } else {
+                    self.toast(ctx, format!("已自动加密备份 v{}", out.revision), true);
+                }
             }
-            BackupMsg::BackedUp(Err(e)) => {
+            BackupMsg::BackedUp {
+                auto_triggered,
+                result: Err(e),
+            } => {
                 self.backup_status = Some((e.clone(), false));
-                self.toast(ctx, e, false);
+                if !auto_triggered {
+                    self.toast(ctx, e, false);
+                }
             }
             BackupMsg::Restored {
                 channel,
                 replace,
+                then_backup,
                 result,
             } => match result {
-                Ok(payload) => self.apply_restored_instances(ctx, channel, payload, replace),
+                Ok((payload, env)) => {
+                    self.apply_restored_instances(ctx, channel, payload, env, replace);
+                    if then_backup {
+                        self.auto_backup_due = Some(Instant::now() + Duration::from_secs(2));
+                    }
+                }
                 Err(e) => {
                     self.backup_status = Some((e.clone(), false));
                     self.toast(ctx, e, false);
@@ -3000,6 +3205,7 @@ impl App {
         ctx: &egui::Context,
         channel: backup::Channel,
         payload: backup::VaultPayload,
+        env: backup::VaultEnvelope,
         replace: bool,
     ) {
         if payload.instances.is_empty() {
@@ -3017,7 +3223,11 @@ impl App {
                 .iter()
                 .map(backup::BackupInstance::from)
                 .collect();
-            if let Ok(vault) = backup::seal_vault(&current_items, &self.backup_cfg.passphrase) {
+            if let Ok((vault, _)) = backup::seal_vault(
+                &current_items,
+                &self.backup_cfg.passphrase,
+                self.backup_cfg.last_synced_revision,
+            ) {
                 let _ = backup::write_local_file(
                     &backup::emergency_snapshot_path().to_string_lossy(),
                     &vault,
@@ -3046,17 +3256,25 @@ impl App {
         let mut updated = 0usize;
 
         for item in &payload.instances {
+            // Match by name (or non-empty legacy id) while keeping each device's
+            // own instance_id and hostname to avoid Mesh node collisions.
             let existing = self
                 .instances
                 .iter()
-                .find(|i| i.id == item.id || i.name == item.name)
+                .find(|i| i.name == item.name || (!item.id.is_empty() && i.id == item.id))
                 .cloned();
             if let Some(ex) = existing {
                 kept_ids.insert(ex.id.clone());
+                let local_host = backup::extract_hostname(&ex.config_toml);
+                let restored_toml = backup::apply_local_identity(
+                    &item.config_toml,
+                    &ex.id,
+                    local_host.as_deref(),
+                );
                 let sync_payload = json!({
                     "instance_id": ex.id,
                     "name": item.name,
-                    "config_toml": item.config_toml,
+                    "config_toml": restored_toml,
                     "rpc_port": ex.rpc_port,
                     "auto_start": item.auto_start,
                     "desired_state": ex.desired,
@@ -3070,17 +3288,16 @@ impl App {
                 });
                 updated += 1;
             } else {
-                let id = if item.id.trim().is_empty() {
-                    uuid::Uuid::new_v4().to_string()
-                } else {
-                    item.id.clone()
-                };
+                // Always generate a fresh per-device UUID and leave hostname empty
+                // so EasyTier picks up this machine's local hostname automatically.
+                let id = uuid::Uuid::new_v4().to_string();
                 kept_ids.insert(id.clone());
                 let rpc_port = alloc_port(item.rpc_port);
+                let restored_toml = backup::apply_local_identity(&item.config_toml, &id, None);
                 let create_payload = json!({
                     "instance_id": id,
                     "name": item.name,
-                    "config_toml": item.config_toml,
+                    "config_toml": restored_toml,
                     "rpc_port": rpc_port,
                     "auto_start": item.auto_start,
                     "desired_state": "stopped",
@@ -3103,16 +3320,29 @@ impl App {
             }
         }
 
+        if env.revision > self.backup_cfg.last_synced_revision {
+            self.backup_cfg.last_synced_revision = env.revision;
+        }
+        if !env.content_hash.is_empty() {
+            self.backup_cfg.last_synced_hash = env.content_hash;
+        }
+        if !env.device_name.is_empty() {
+            self.backup_cfg.last_synced_device = env.device_name;
+        }
+        backup::save_config(&self.backup_cfg);
+
         let _ = self.actions.send(service::Action::Refresh);
         let msg = if replace {
             format!(
-                "已从 {} 覆盖恢复：新增 {created}、更新 {updated}、移除 {removed} 个网络",
-                channel.label()
+                "已从 {} 覆盖恢复（v{}）：新增 {created}、更新 {updated}、移除 {removed} 个网络",
+                channel.label(),
+                env.revision
             )
         } else {
             format!(
-                "已从 {} 合并恢复：新增 {created}、更新 {updated} 个网络",
-                channel.label()
+                "已从 {} 合并恢复（v{}）：新增 {created}、更新 {updated} 个网络",
+                channel.label(),
+                env.revision
             )
         };
         self.backup_status = Some((msg.clone(), true));
@@ -3196,9 +3426,49 @@ impl App {
         }
         if self.active_instance().is_none() {
             if !self.service_running && self.service_error.is_none() {
-                self.empty_state(ui, &p, "正在读取后台服务", "首次连接服务需要一到两秒", None);
+                self.empty_state(
+                    ui,
+                    &p,
+                    i18n::t("正在读取后台服务", "Connecting to background service"),
+                    i18n::t("首次连接服务需要一到两秒", "Initial connection takes a moment"),
+                    None,
+                );
             } else {
-                self.empty_state(ui, &p, "没有可用的网络实例", "点击左下角的图标新建第一个网络", None);
+                card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new(i18n::t("没有可用的网络实例", "No networks configured"))
+                            .font(bold_font(FONT_LG))
+                            .color(TEXT()),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(i18n::t(
+                            "你可以新建第一个虚拟网络，或直接前往全局设置从加密备份恢复已有网络",
+                            "Create a new virtual network, or open Settings to restore from an encrypted backup.",
+                        ))
+                        .size(FONT_SM)
+                        .color(MUTED()),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if kit::button(
+                            ui,
+                            kit::Btn::new(i18n::t("新建网络", "New Network")).kind(kit::BtnKind::Primary),
+                        )
+                        .clicked()
+                        {
+                            self.open_new_dialog();
+                        }
+                        if kit::button(
+                            ui,
+                            kit::Btn::new(i18n::t("前往设置恢复备份", "Restore from Backup")),
+                        )
+                        .clicked()
+                        {
+                            self.tab = Tab::Settings;
+                        }
+                    });
+                });
             }
             return;
         }
@@ -3301,23 +3571,23 @@ impl App {
         let (mrow, _) = ui.allocate_exact_size(Vec2::new(w, 88.0), Sense::hover());
         let cards: [(&str, String, String, icons::Icon, Color32); 3] = [
             (
-                "本机虚拟地址",
+                i18n::t("本机虚拟地址", "Virtual IPv4"),
                 if ip_clean.is_empty() { "—".to_owned() } else { ip_clean.clone() },
-                if ip_clean.is_empty() { "等待分配".to_owned() } else { "点击复制地址".to_owned() },
+                if ip_clean.is_empty() { i18n::t("等待分配", "Waiting").to_owned() } else { i18n::t("点击复制地址", "Click to copy").to_owned() },
                 icons::Icon::Network,
                 ACCENT(),
             ),
             (
-                "组网成员",
+                i18n::t("组网成员", "Peers"),
                 if running { self.peers.len().to_string() } else { "—".to_owned() },
-                if running { "在线节点".to_owned() } else { "未运行".to_owned() },
+                if running { i18n::t("在线节点", "Online nodes").to_owned() } else { i18n::t("未运行", "Stopped").to_owned() },
                 icons::Icon::Users,
                 OK(),
             ),
             (
-                "路由条目",
+                i18n::t("路由条目", "Routes"),
                 if running { self.routes.len().to_string() } else { "—".to_owned() },
-                if running { "已知网段".to_owned() } else { "未运行".to_owned() },
+                if running { i18n::t("已知网段", "Known routes").to_owned() } else { i18n::t("未运行", "Stopped").to_owned() },
                 icons::Icon::Route,
                 RX(),
             ),
@@ -3957,15 +4227,21 @@ impl App {
         ui.add_space(8.0);
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("外观").size(FONT_LG).color(TEXT()));
+                ui.label(RichText::new(i18n::t("外观与语言", "Appearance & Language")).size(FONT_LG).color(TEXT()));
                 ui.add_space(8.0);
-                ui.label(RichText::new("主题会立即生效并记住选择").size(FONT_SM).color(DIM()));
+                ui.label(RichText::new(i18n::t("主题与语言会立即生效并记住选择", "Changes apply immediately and are saved")).size(FONT_SM).color(DIM()));
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
+                ui.label(RichText::new(i18n::t("主题：", "Theme:")).size(FONT_SM).color(MUTED()));
                 let mut pick: Option<theme::Mode> = None;
                 for mode in [theme::Mode::System, theme::Mode::Dark, theme::Mode::Light] {
-                    if ui.selectable_label(self.theme_mode == mode, mode.label()).clicked() {
+                    let lbl = match mode {
+                        theme::Mode::System => i18n::t("跟随系统", "System"),
+                        theme::Mode::Dark => i18n::t("深色", "Dark"),
+                        theme::Mode::Light => i18n::t("浅色", "Light"),
+                    };
+                    if ui.selectable_label(self.theme_mode == mode, lbl).clicked() {
                         pick = Some(mode);
                     }
                 }
@@ -3973,15 +4249,23 @@ impl App {
                     self.theme_mode = mode;
                     settings::write_theme_mode(mode.as_str());
                     self.apply_theme(&ctx);
-                    self.toast(&ctx, format!("主题：{}", mode.label()), true);
+                    self.toast(&ctx, format!("{}: {}", i18n::t("主题", "Theme"), mode.label()), true);
                 }
-                if self.theme_mode == theme::Mode::System {
-                    let hint = if self.light {
-                        "跟随系统 · 当前浅色"
-                    } else {
-                        "跟随系统 · 当前深色"
-                    };
-                    ui.label(RichText::new(hint).size(FONT_XS).color(DIM()));
+                ui.add_space(18.0);
+                ui.label(RichText::new(i18n::t("语言：", "Language:")).size(FONT_SM).color(MUTED()));
+                if let Some(pick_lang) = kit::segmented(
+                    ui,
+                    "ui-language-picker",
+                    &["简体中文", "English"],
+                    usize::from(self.lang == i18n::Lang::En),
+                ) {
+                    let next = if pick_lang == 1 { i18n::Lang::En } else { i18n::Lang::Zh };
+                    if next != self.lang {
+                        self.lang = next;
+                        i18n::set(next);
+                        settings::write_language(next.as_str());
+                        self.toast(&ctx, format!("{}：{}", i18n::t("界面语言", "Language"), next.label()), true);
+                    }
                 }
             });
         });
@@ -4312,7 +4596,7 @@ impl App {
 
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("加密备份与多渠道同步").size(FONT_LG).color(TEXT()));
+                ui.label(RichText::new(i18n::t("加密备份与多渠道同步", "Encrypted Multi-Channel Backup")).size(FONT_LG).color(TEXT()));
                 ui.add_space(6.0);
                 kit::chip(
                     ui,
@@ -4320,21 +4604,99 @@ impl App {
                     ACCENT(),
                     ACCENT().gamma_multiply(0.14),
                 );
+                if self.backup_cfg.last_synced_revision > 0 {
+                    ui.add_space(4.0);
+                    let rev_lbl = if self.backup_cfg.last_synced_device.is_empty() {
+                        format!("v{}", self.backup_cfg.last_synced_revision)
+                    } else {
+                        format!(
+                            "v{} · {}",
+                            self.backup_cfg.last_synced_revision,
+                            self.backup_cfg.last_synced_device
+                        )
+                    };
+                    kit::chip(ui, &rev_lbl, OK(), OK().gamma_multiply(0.14));
+                }
                 if !self.backup_cfg.last_backup_at.is_empty() {
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(format!("上次备份：{}", self.backup_cfg.last_backup_at))
-                            .size(FONT_XS)
-                            .color(DIM()),
+                        RichText::new(format!(
+                            "{}{}",
+                            i18n::t("上次备份：", "Last backup: "),
+                            self.backup_cfg.last_backup_at
+                        ))
+                        .size(FONT_XS)
+                        .color(DIM()),
                     );
                 }
             });
             ui.add_space(4.0);
             ui.label(
-                RichText::new("所有网络配置均在本机完成零知识加密后再上传，云端仅存密文；凭据通过 Windows DPAPI 保护")
-                    .size(FONT_XS)
-                    .color(DIM()),
+                RichText::new(i18n::t(
+                    "本机零知识加密后上传；自动剥离本机 instance_id 与主机名，跨设备恢复不冲突",
+                    "Zero-knowledge client encryption; strips device-local instance_id & hostname for conflict-free multi-PC sync.",
+                ))
+                .size(FONT_XS)
+                .color(DIM()),
             );
+
+            if let Some(meta) = self.backup_conflict.clone() {
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(WARN().gamma_multiply(if is_light() { 0.10 } else { 0.14 }))
+                    .stroke(Stroke::new(1.0, WARN().gamma_multiply(0.55)))
+                    .corner_radius(CornerRadius::same(RADIUS))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        let dev = if meta.device_name.is_empty() {
+                            "其他设备"
+                        } else {
+                            meta.device_name.as_str()
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "⚠ 检测到云端更新冲突：{} 已有 v{}（来自 {dev}，{} 个网络，{}）",
+                                meta.channel.label(),
+                                meta.revision,
+                                meta.instance_count,
+                                meta.updated_at
+                            ))
+                            .font(bold_font(FONT_SM))
+                            .color(WARN()),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if kit::button(
+                                ui,
+                                kit::Btn::new("先合并云端再备份")
+                                    .kind(kit::BtnKind::Primary)
+                                    .enabled(!busy),
+                            )
+                            .clicked()
+                            {
+                                self.start_restore_opts(ctx, meta.channel, false, true);
+                            }
+                            if kit::button(
+                                ui,
+                                kit::Btn::new("强制覆盖云端")
+                                    .kind(kit::BtnKind::Danger)
+                                    .enabled(!busy),
+                            )
+                            .clicked()
+                            {
+                                self.start_backup_all(ctx, true, false);
+                            }
+                            if kit::button(
+                                ui,
+                                kit::Btn::new("拉取云端覆盖本机").enabled(!busy),
+                            )
+                            .clicked()
+                            {
+                                self.start_restore_opts(ctx, meta.channel, true, false);
+                            }
+                        });
+                    });
+            }
 
             ui.add_space(10.0);
             let mut changed = false;
@@ -4703,10 +5065,31 @@ impl App {
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
+                form_label(ui, i18n::t("变更自动备份", "Auto-backup"));
+                if kit::switch(ui, self.backup_cfg.auto_backup) {
+                    self.backup_cfg.auto_backup = !self.backup_cfg.auto_backup;
+                    backup::save_config(&self.backup_cfg);
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(i18n::t(
+                        "保存/新建/删除网络 3 秒后自动检测内容变化并静默备份（遇冲突不覆盖）",
+                        "Silently backs up 3s after config edits when content changes (never overwrites conflicts)",
+                    ))
+                    .size(FONT_XS)
+                    .color(DIM()),
+                );
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
                 let backup_lbl = if busy {
-                    "正在处理…".to_owned()
+                    i18n::t("正在处理…", "Working…").to_owned()
                 } else {
-                    format!("一键加密备份到已启用渠道 ({enabled_count})")
+                    format!(
+                        "{} ({enabled_count})",
+                        i18n::t("一键加密备份到已启用渠道", "Backup to enabled channels")
+                    )
                 };
                 if kit::button(
                     ui,
@@ -4716,14 +5099,14 @@ impl App {
                 )
                 .clicked()
                 {
-                    self.start_backup_all(ctx);
+                    self.start_backup_all(ctx, false, false);
                 }
                 ui.add_space(10.0);
-                ui.label(RichText::new("恢复策略：").size(FONT_SM).color(MUTED()));
+                ui.label(RichText::new(i18n::t("恢复策略：", "Restore mode:")).size(FONT_SM).color(MUTED()));
                 if let Some(mode) = kit::segmented(
                     ui,
                     "backup-restore-mode",
-                    &["合并导入", "覆盖还原"],
+                    &[i18n::t("合并导入", "Merge"), i18n::t("覆盖还原", "Replace")],
                     usize::from(self.backup_restore_replace),
                 ) {
                     self.backup_restore_replace = mode == 1;
@@ -4868,11 +5251,11 @@ impl App {
         let cw = (w - gap * 3.0) / 4.0;
         let (srow, _) = ui.allocate_exact_size(Vec2::new(w, 84.0), Sense::hover());
         let stats: [(&str, String, Color32); 4] = [
-            ("当前下行", service::format_speed(last_rx), RX()),
-            ("当前上行", service::format_speed(last_tx), TX()),
-            ("近 60 秒峰值", service::format_speed(peak), WARN()),
+            (i18n::t("当前下行", "Download"), service::format_speed(last_rx), RX()),
+            (i18n::t("当前上行", "Upload"), service::format_speed(last_tx), TX()),
+            (i18n::t("近 60 秒峰值", "60s Peak"), service::format_speed(peak), WARN()),
             (
-                "本次累计",
+                i18n::t("本次累计", "Session Total"),
                 service::format_bytes(self.session_rx + self.session_tx),
                 TEXT(),
             ),
@@ -6186,6 +6569,14 @@ impl eframe::App for App {
         self.process_events(ctx);
         self.poll_update(ctx);
         self.poll_backup(ctx);
+        if let Some(due) = self.auto_backup_due {
+            if Instant::now() >= due && !self.backup_busy {
+                self.auto_backup_due = None;
+                self.start_backup_all(ctx, false, true);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
         if self.update_rx.is_none()
             && self.update_phase == UpdatePhase::Idle
             && Instant::now() >= self.next_update_check

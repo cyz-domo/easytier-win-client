@@ -10,6 +10,7 @@ use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
 use argon2::Argon2;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::service;
 use crate::settings;
@@ -60,9 +61,11 @@ pub struct BackupInstance {
 impl From<&service::Instance> for BackupInstance {
     fn from(inst: &service::Instance) -> Self {
         Self {
-            id: inst.id.clone(),
+            // Strip device-local instance_id and hostname so restoring onto
+            // another PC never causes duplicate node IDs or hostname collisions.
+            id: String::new(),
             name: inst.name.clone(),
-            config_toml: inst.config_toml.clone(),
+            config_toml: strip_device_identity(&inst.config_toml),
             rpc_port: inst.rpc_port,
             auto_start: inst.auto_start,
             remote_manage: inst.remote_manage,
@@ -70,6 +73,77 @@ impl From<&service::Instance> for BackupInstance {
             console_log_level: inst.console_log_level.clone(),
         }
     }
+}
+
+/// Removes device-specific `instance_id` and `hostname` from a TOML config
+/// before sealing into a portable backup.
+pub fn strip_device_identity(toml_text: &str) -> String {
+    if let Ok(mut doc) = toml_text.parse::<toml_edit::DocumentMut>() {
+        doc.remove("instance_id");
+        doc.remove("hostname");
+        return doc.to_string();
+    }
+    toml_text
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with("instance_id") && !trimmed.starts_with("hostname")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Extracts `hostname` from an existing local TOML config so a merge/update
+/// restore keeps the local machine's hostname intact.
+pub fn extract_hostname(toml_text: &str) -> Option<String> {
+    let doc = toml_text.parse::<toml_edit::DocumentMut>().ok()?;
+    let h = doc.get("hostname")?.as_str()?.trim();
+    if h.is_empty() {
+        None
+    } else {
+        Some(h.to_owned())
+    }
+}
+
+/// Injects the target machine's `instance_id` (and optional preserved local
+/// `hostname`) into a restored TOML config.
+pub fn apply_local_identity(
+    toml_text: &str,
+    local_instance_id: &str,
+    local_hostname: Option<&str>,
+) -> String {
+    if let Ok(mut doc) = toml_text.parse::<toml_edit::DocumentMut>() {
+        doc.insert("instance_id", toml_edit::value(local_instance_id));
+        if let Some(h) = local_hostname.filter(|s| !s.trim().is_empty()) {
+            doc.insert("hostname", toml_edit::value(h));
+        } else {
+            doc.remove("hostname");
+        }
+        return doc.to_string();
+    }
+    let mut out = format!("instance_id = \"{local_instance_id}\"\n");
+    if let Some(h) = local_hostname.filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!("hostname = \"{h}\"\n"));
+    }
+    out.push_str(toml_text);
+    out
+}
+
+/// Computes a stable content hash over the portable backup payload (ignoring
+/// device-local IDs/hostnames) to deduplicate auto-backups and detect changes.
+pub fn compute_content_hash(instances: &[BackupInstance]) -> String {
+    let mut sorted = instances.to_vec();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    let bytes = serde_json::to_vec(&sorted).unwrap_or_default();
+    let digest = Sha256::digest(&bytes);
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    hex
+}
+
+pub fn local_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "Windows-PC".to_owned())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,11 +161,28 @@ pub struct VaultEnvelope {
     pub ciphertext: String,
     pub updated_at: String,
     pub instance_count: usize,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub content_hash: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct RemoteMeta {
+    pub channel: Channel,
+    pub revision: u64,
+    pub updated_at: String,
+    pub device_name: String,
+    pub instance_count: usize,
+    pub content_hash: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct BackupConfig {
     pub passphrase: String,
+    pub auto_backup: bool,
     pub local_enabled: bool,
     pub local_path: String,
     pub webdav_enabled: bool,
@@ -106,12 +197,16 @@ pub struct BackupConfig {
     pub gist_filename: String,
     pub last_backup_at: String,
     pub last_backup_summary: String,
+    pub last_synced_revision: u64,
+    pub last_synced_hash: String,
+    pub last_synced_device: String,
 }
 
 impl Default for BackupConfig {
     fn default() -> Self {
         Self {
             passphrase: String::new(),
+            auto_backup: false,
             local_enabled: true,
             local_path: default_local_backup_path().to_string_lossy().into_owned(),
             webdav_enabled: false,
@@ -126,6 +221,9 @@ impl Default for BackupConfig {
             gist_filename: DEFAULT_GIST_FILENAME.to_owned(),
             last_backup_at: String::new(),
             last_backup_summary: String::new(),
+            last_synced_revision: 0,
+            last_synced_hash: String::new(),
+            last_synced_device: String::new(),
         }
     }
 }
@@ -134,6 +232,8 @@ impl Default for BackupConfig {
 struct StoredBackupConfig {
     #[serde(default)]
     passphrase: String,
+    #[serde(default)]
+    auto_backup: bool,
     #[serde(default = "default_true")]
     local_enabled: bool,
     #[serde(default)]
@@ -162,6 +262,12 @@ struct StoredBackupConfig {
     last_backup_at: String,
     #[serde(default)]
     last_backup_summary: String,
+    #[serde(default)]
+    last_synced_revision: u64,
+    #[serde(default)]
+    last_synced_hash: String,
+    #[serde(default)]
+    last_synced_device: String,
 }
 
 fn default_true() -> bool {
@@ -212,6 +318,7 @@ pub fn load_config() -> BackupConfig {
     };
     BackupConfig {
         passphrase: unprotect_secret(&stored.passphrase),
+        auto_backup: stored.auto_backup,
         local_enabled: stored.local_enabled,
         local_path,
         webdav_enabled: stored.webdav_enabled,
@@ -226,12 +333,16 @@ pub fn load_config() -> BackupConfig {
         gist_filename,
         last_backup_at: stored.last_backup_at,
         last_backup_summary: stored.last_backup_summary,
+        last_synced_revision: stored.last_synced_revision,
+        last_synced_hash: stored.last_synced_hash,
+        last_synced_device: stored.last_synced_device,
     }
 }
 
 pub fn save_config(cfg: &BackupConfig) {
     let stored = StoredBackupConfig {
         passphrase: protect_secret(&cfg.passphrase),
+        auto_backup: cfg.auto_backup,
         local_enabled: cfg.local_enabled,
         local_path: cfg.local_path.clone(),
         webdav_enabled: cfg.webdav_enabled,
@@ -246,6 +357,9 @@ pub fn save_config(cfg: &BackupConfig) {
         gist_filename: cfg.gist_filename.clone(),
         last_backup_at: cfg.last_backup_at.clone(),
         last_backup_summary: cfg.last_backup_summary.clone(),
+        last_synced_revision: cfg.last_synced_revision,
+        last_synced_hash: cfg.last_synced_hash.clone(),
+        last_synced_device: cfg.last_synced_device.clone(),
     };
     let path = config_path();
     if let Some(parent) = path.parent() {
@@ -265,11 +379,16 @@ pub fn save_config(cfg: &BackupConfig) {
 // Zero-Knowledge Vault Encryption (Argon2id + AES-256-GCM)
 // ---------------------------------------------------------------------------
 
-pub fn seal_vault(instances: &[BackupInstance], passphrase: &str) -> Result<String, String> {
+pub fn seal_vault(
+    instances: &[BackupInstance],
+    passphrase: &str,
+    revision: u64,
+) -> Result<(String, String), String> {
     if passphrase.trim().len() < 4 {
         return Err("请先设置至少 4 位的主备份密码".to_owned());
     }
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let content_hash = compute_content_hash(instances);
     let payload = VaultPayload {
         exported_at: now.clone(),
         instances: instances.to_vec(),
@@ -301,11 +420,25 @@ pub fn seal_vault(instances: &[BackupInstance], passphrase: &str) -> Result<Stri
         ciphertext: B64.encode(ciphertext),
         updated_at: now,
         instance_count: instances.len(),
+        revision,
+        device_name: local_device_name(),
+        content_hash: content_hash.clone(),
     };
-    serde_json::to_string_pretty(&envelope).map_err(|e| format!("编码备份信封失败：{e}"))
+    let json = serde_json::to_string_pretty(&envelope)
+        .map_err(|e| format!("编码备份信封失败：{e}"))?;
+    Ok((json, content_hash))
 }
 
-pub fn open_vault(vault_json: &str, passphrase: &str) -> Result<VaultPayload, String> {
+pub fn peek_envelope(vault_json: &str) -> Option<VaultEnvelope> {
+    let env: VaultEnvelope = serde_json::from_str(vault_json).ok()?;
+    if env.schema == VAULT_SCHEMA {
+        Some(env)
+    } else {
+        None
+    }
+}
+
+pub fn open_vault(vault_json: &str, passphrase: &str) -> Result<(VaultPayload, VaultEnvelope), String> {
     if passphrase.trim().is_empty() {
         return Err("请输入主备份密码后再恢复".to_owned());
     }
@@ -338,8 +471,9 @@ pub fn open_vault(vault_json: &str, passphrase: &str) -> Result<VaultPayload, St
         .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
         .map_err(|_| "解密失败：主备份密码错误或备份内容已被篡改".to_owned())?;
 
-    serde_json::from_slice::<VaultPayload>(&plaintext)
-        .map_err(|e| format!("解析备份内容失败：{e}"))
+    let payload = serde_json::from_slice::<VaultPayload>(&plaintext)
+        .map_err(|e| format!("解析备份内容失败：{e}"))?;
+    Ok((payload, envelope))
 }
 
 // ---------------------------------------------------------------------------
@@ -353,20 +487,92 @@ pub struct BackupOutcome {
     pub new_gist_id: Option<String>,
     pub timestamp: String,
     pub instance_count: usize,
+    pub revision: u64,
+    pub content_hash: String,
+    pub device_name: String,
+}
+
+#[derive(Clone, Debug)]
+pub enum BackupRunResult {
+    Done(BackupOutcome),
+    Conflict(RemoteMeta),
+    SkippedUnchanged,
+}
+
+fn probe_channel_meta(channel: Channel, cfg: &BackupConfig, proxy: &str) -> Option<RemoteMeta> {
+    let raw = match channel {
+        Channel::Local => read_local_file(&cfg.local_path).ok()?,
+        Channel::WebDav => download_webdav(cfg, proxy).ok()?,
+        Channel::Gist => download_gist(cfg, proxy).ok()?,
+    };
+    let env = peek_envelope(&raw)?;
+    Some(RemoteMeta {
+        channel,
+        revision: env.revision,
+        updated_at: env.updated_at,
+        device_name: env.device_name,
+        instance_count: env.instance_count,
+        content_hash: env.content_hash,
+    })
 }
 
 pub fn backup_all(
     cfg: &BackupConfig,
     instances: &[BackupInstance],
     proxy: &str,
-) -> Result<BackupOutcome, String> {
+    force: bool,
+    auto_triggered: bool,
+) -> Result<BackupRunResult, String> {
     if instances.is_empty() {
         return Err("当前没有可备份的网络实例".to_owned());
     }
     if !cfg.local_enabled && !cfg.webdav_enabled && !cfg.gist_enabled {
         return Err("请至少启用一个备份渠道".to_owned());
     }
-    let vault_json = seal_vault(instances, &cfg.passphrase)?;
+
+    let current_hash = compute_content_hash(instances);
+    if auto_triggered && !cfg.last_synced_hash.is_empty() && cfg.last_synced_hash == current_hash {
+        return Ok(BackupRunResult::SkippedUnchanged);
+    }
+
+    // Optimistic concurrency check against remote channels (Gist / WebDAV):
+    // if a remote copy has a higher revision (and different content hash),
+    // pause and surface a conflict instead of silently overwriting another PC's edits.
+    let mut max_remote_rev = cfg.last_synced_revision;
+    if !force {
+        for (enabled, ch) in [
+            (cfg.gist_enabled, Channel::Gist),
+            (cfg.webdav_enabled, Channel::WebDav),
+        ] {
+            if !enabled {
+                continue;
+            }
+            if let Some(meta) = probe_channel_meta(ch, cfg, proxy) {
+                if meta.revision > max_remote_rev {
+                    max_remote_rev = meta.revision;
+                }
+                if meta.revision > cfg.last_synced_revision
+                    && meta.content_hash != current_hash
+                {
+                    return Ok(BackupRunResult::Conflict(meta));
+                }
+            }
+        }
+    } else {
+        for (enabled, ch) in [
+            (cfg.gist_enabled, Channel::Gist),
+            (cfg.webdav_enabled, Channel::WebDav),
+        ] {
+            if enabled {
+                if let Some(meta) = probe_channel_meta(ch, cfg, proxy) {
+                    max_remote_rev = max_remote_rev.max(meta.revision);
+                }
+            }
+        }
+    }
+
+    let next_rev = max_remote_rev.saturating_add(1).max(1);
+    let (vault_json, content_hash) = seal_vault(instances, &cfg.passphrase, next_rev)?;
 
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
@@ -399,20 +605,23 @@ pub fn backup_all(
     }
 
     let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    Ok(BackupOutcome {
+    Ok(BackupRunResult::Done(BackupOutcome {
         succeeded,
         failed,
         new_gist_id,
         timestamp,
         instance_count: instances.len(),
-    })
+        revision: next_rev,
+        content_hash,
+        device_name: local_device_name(),
+    }))
 }
 
 pub fn restore_from(
     channel: Channel,
     cfg: &BackupConfig,
     proxy: &str,
-) -> Result<VaultPayload, String> {
+) -> Result<(VaultPayload, VaultEnvelope), String> {
     let raw = match channel {
         Channel::Local => read_local_file(&cfg.local_path)?,
         Channel::WebDav => download_webdav(cfg, proxy)?,

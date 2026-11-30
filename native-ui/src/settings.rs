@@ -359,6 +359,18 @@ pub fn write_skip_version(version: &str) {
     write_setting("skip_version", serde_json::Value::String(version.to_owned()));
 }
 
+pub fn read_language() -> String {
+    load_ui_settings()
+        .get("language")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("zh")
+        .to_owned()
+}
+
+pub fn write_language(lang: &str) {
+    write_setting("language", serde_json::Value::String(lang.to_owned()));
+}
+
 /// Per-instance traffic baseline so the session totals and recent 60s speed
 /// curve survive a UI restart or instance switch. `last_rx`/`last_tx` are the
 /// peer counter sums at save time; the next start adds the gap since then.
