@@ -211,7 +211,9 @@ pub fn read_autostart() -> Autostart {
         };
         let value = rest[idx + "REG_SZ".len()..].trim();
         state.enabled = true;
-        state.minimized = value.to_lowercase().contains("--minimized");
+        let lower = value.to_lowercase();
+        state.minimized = lower.contains("--minimized")
+            || (lower.contains("--tray") && !lower.contains("--show"));
         state.path = if let Some(rest) = value.strip_prefix('"') {
             rest.split('"').next().unwrap_or("").to_owned()
         } else {
@@ -273,6 +275,19 @@ pub fn write_peer_cols(keys: &[String]) {
     );
 }
 
+/// Network the tray helper should act on when no UI is open.
+pub fn read_active_id() -> Option<String> {
+    load_ui_settings()
+        .get("active_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+pub fn write_active_id(id: &str) {
+    write_setting("active_id", serde_json::Value::String(id.to_owned()));
+}
+
 fn write_setting(key: &str, value: serde_json::Value) {
     let mut settings = load_ui_settings();
     if let Some(obj) = settings.as_object_mut() {
@@ -291,9 +306,9 @@ pub fn write_autostart(enabled: bool, minimized: bool) -> Result<(), String> {
     if enabled {
         let exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败：{e}"))?;
         let value = if minimized {
-            format!("\"{}\" --minimized", exe.display())
+            format!("\"{}\" --tray", exe.display())
         } else {
-            format!("\"{}\"", exe.display())
+            format!("\"{}\" --tray --show", exe.display())
         };
         let out = Command::new("reg")
             .args([

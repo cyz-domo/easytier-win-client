@@ -21,7 +21,7 @@ use theme::*;
 
 const VERSION: &str = concat!("v", env!("EASYTIER_APP_VERSION"));
 
-fn app_icon() -> (u32, u32, Vec<u8>) {
+pub(crate) fn app_icon() -> (u32, u32, Vec<u8>) {
     static ICON: &[u8] = include_bytes!("../assets/icon.png");
     let mut reader = png::Decoder::new(std::io::Cursor::new(ICON))
         .read_info()
@@ -41,100 +41,9 @@ fn app_icon() -> (u32, u32, Vec<u8>) {
 }
 
 #[cfg(windows)]
-mod tray {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{
-        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-    };
-
-    static SHOW: AtomicBool = AtomicBool::new(false);
-    static QUIT: AtomicBool = AtomicBool::new(false);
-    static TOGGLE: AtomicBool = AtomicBool::new(false);
-
-    pub fn take_show() -> bool {
-        SHOW.swap(false, Ordering::Relaxed)
-    }
-
-    pub fn take_quit() -> bool {
-        QUIT.swap(false, Ordering::Relaxed)
-    }
-
-    pub fn take_toggle() -> bool {
-        TOGGLE.swap(false, Ordering::Relaxed)
-    }
-
-    pub struct TrayMenu {
-        pub icon: TrayIcon,
-        pub status: MenuItem,
-        pub toggle: MenuItem,
-        pub key: String,
-    }
-
-    fn icon() -> Icon {
-        let (w, h, rgba) = super::app_icon();
-        Icon::from_rgba(rgba, w, h).expect("valid tray icon")
-    }
-
-    pub fn setup(ctx: &eframe::egui::Context) -> Option<TrayMenu> {
-        let menu = Menu::new();
-        let status = MenuItem::new("EasyTier · 未选择网络", false, None);
-        let toggle = MenuItem::new("启动当前网络", false, None);
-        let show = MenuItem::new("显示主界面", true, None);
-        let quit = MenuItem::new("退出", true, None);
-        menu.append(&status).ok()?;
-        menu.append(&PredefinedMenuItem::separator()).ok()?;
-        menu.append(&toggle).ok()?;
-        menu.append(&show).ok()?;
-        menu.append(&PredefinedMenuItem::separator()).ok()?;
-        menu.append(&quit).ok()?;
-        let show_id = show.id().clone();
-        let quit_id = quit.id().clone();
-        let toggle_id = toggle.id().clone();
-
-        let menu_ctx = ctx.clone();
-        MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
-            if e.id == show_id {
-                SHOW.store(true, Ordering::Relaxed);
-                menu_ctx.request_repaint();
-            } else if e.id == quit_id {
-                QUIT.store(true, Ordering::Relaxed);
-                menu_ctx.request_repaint();
-            } else if e.id == toggle_id {
-                TOGGLE.store(true, Ordering::Relaxed);
-                menu_ctx.request_repaint();
-            }
-        })));
-
-        let tray_ctx = ctx.clone();
-        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = e
-            {
-                SHOW.store(true, Ordering::Relaxed);
-                tray_ctx.request_repaint();
-            }
-        }));
-
-        let icon = TrayIconBuilder::new()
-            .with_tooltip("EasyTier · 原生客户端")
-            .with_menu(Box::new(menu))
-            .with_icon(icon())
-            .build()
-            .ok()?;
-        Some(TrayMenu {
-            icon,
-            status,
-            toggle,
-            key: String::new(),
-        })
-    }
-}
+mod gate;
+#[cfg(windows)]
+mod tray;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -865,13 +774,11 @@ struct App {
     toml_error: Option<String>,
     toml_extra: toml_edit::DocumentMut,
     quitting: bool,
-    hidden: bool,
-    pending_hide: bool,
-    visible_sent: Option<bool>,
+    confirm_close: bool,
     actions: Sender<service::Action>,
     events: Receiver<service::Event>,
     #[cfg(windows)]
-    tray: Option<tray::TrayMenu>,
+    gate: gate::UiGate,
 }
 
 fn zero_history() -> VecDeque<(f32, f32)> {
@@ -911,7 +818,7 @@ fn apply_toml_draft(
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, #[cfg(windows)] gate: gate::UiGate) -> Self {
         let (font_loaded, style_dark, style_light) = theme::setup(&cc.egui_ctx);
         let theme_mode = settings::read_theme_mode()
             .map(|value| theme::Mode::parse(&value))
@@ -970,7 +877,7 @@ impl App {
             autostart_min: true,
             status_error: None,
             instances: Vec::new(),
-            active: None,
+            active: settings::read_active_id(),
             service_running: false,
             service_error: None,
             session_rx: 0.0,
@@ -992,13 +899,11 @@ impl App {
             toml_error: None,
             toml_extra: empty_toml_extra(),
             quitting: false,
-            hidden: start_hidden,
-            pending_hide: start_hidden,
-            visible_sent: None,
+            confirm_close: false,
             actions,
             events,
             #[cfg(windows)]
-            tray: tray::setup(&cc.egui_ctx),
+            gate,
         };
         let _ = app.actions.send(service::Action::AutostartGet);
         app
@@ -1024,6 +929,7 @@ impl App {
             return;
         }
         self.active = Some(id.clone());
+        settings::write_active_id(&id);
         let _ = self.actions.send(service::Action::SetActive(id));
         self.peers.clear();
         self.node = None;
@@ -2395,34 +2301,6 @@ impl App {
             ..Default::default()
         });
         let _ = self.actions.send(service::Action::KernelStart { proxy, target });
-    }
-
-    #[cfg(windows)]
-    fn sync_tray(&mut self) {
-        let name = self.active_name();
-        let (status, _) = self.status_text();
-        let has_instance = self.active_instance().is_some();
-        let running = self.active_running();
-        let toggle_label = if running {
-            "停止当前网络"
-        } else {
-            "启动当前网络"
-        };
-        let enabled = has_instance && self.busy.is_none();
-        let tooltip = format!("EasyTier · {name} · {status}");
-        let status_text = format!("{name} · {status}");
-        let key = format!("{name}|{status}|{toggle_label}|{enabled}");
-        let Some(tray) = self.tray.as_mut() else {
-            return;
-        };
-        if tray.key == key {
-            return;
-        }
-        tray.key = key;
-        let _ = tray.status.set_text(status_text);
-        let _ = tray.toggle.set_text(toggle_label);
-        tray.toggle.set_enabled(enabled);
-        let _ = tray.icon.set_tooltip(Some(tooltip));
     }
 
     fn status_tab(&mut self, ui: &mut egui::Ui) {
@@ -4679,46 +4557,26 @@ impl eframe::App for App {
             self.apply_theme(ctx);
         }
 
-        if self.pending_hide {
-            self.pending_hide = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        }
-
         #[cfg(windows)]
         {
-            if tray::take_quit() {
+            if self.gate.take_quit() {
                 self.quitting = true;
-                let _ = service::shutdown(Duration::from_millis(1500));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            if tray::take_show() && !self.quitting {
-                self.hidden = false;
+            if self.gate.take_show() && !self.quitting {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-            if tray::take_toggle() && !self.quitting {
-                self.toggle_running(ctx);
+                ctx.request_repaint();
             }
         }
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            self.hidden = true;
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.config_dirty {
+            self.confirm_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
 
-        let visible = !self.hidden;
-        if self.visible_sent != Some(visible) {
-            self.visible_sent = Some(visible);
-            let _ = self.actions.send(service::Action::SetVisible(visible));
-        }
-
-        #[cfg(windows)]
-        self.sync_tray();
-
-        if visible {
-            ctx.request_repaint_after(Duration::from_millis(500));
-        }
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -4804,32 +4662,85 @@ impl eframe::App for App {
                 txt(&p, rect.center(), Align2::CENTER_CENTER, truncate(&message, 60), FONT_BASE, if ok { TEXT() } else { ERR() });
             }
         }
+
+        if self.confirm_close {
+            let mut keep_open = true;
+            let mut cancel = false;
+            let mut exit = false;
+            let _ = egui::Window::new("退出 EasyTier")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut keep_open)
+                .show(ui.ctx(), |ui| {
+                    ui.label("当前网络配置有未保存的修改，退出后将丢失。");
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if kit::button(ui, kit::Btn::new("取消")).clicked() {
+                            cancel = true;
+                        }
+                        if kit::button(ui, kit::Btn::new("仍要退出")).clicked() {
+                            exit = true;
+                        }
+                    });
+                });
+            if exit {
+                self.confirm_close = false;
+                self.quitting = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if cancel || !keep_open {
+                self.confirm_close = false;
+            }
+        }
     }
 }
 
 fn main() -> eframe::Result<()> {
-    let start_hidden = std::env::args().any(|a| {
-        matches!(a.as_str(), "--minimized" | "--tray" | "--silent")
-    });
-    let options = eframe::NativeOptions {
-        viewport: {
-            let (icon_w, icon_h, icon_rgba) = app_icon();
-            egui::ViewportBuilder::default()
-                .with_inner_size([1120.0, 760.0])
-                .with_min_inner_size([960.0, 640.0])
-                .with_title("EasyTier · 原生客户端")
-                .with_icon(egui::IconData {
-                    rgba: icon_rgba,
-                    width: icon_w,
-                    height: icon_h,
-                })
-                .with_visible(!start_hidden)
-        },
-        ..Default::default()
+    #[cfg(windows)]
+    let result = windows_main();
+    #[cfg(not(windows))]
+    let result = eframe::run_native(
+        "EasyTier Native",
+        native_options(),
+        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+    );
+    result
+}
+
+#[cfg(windows)]
+fn windows_main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let helper = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--tray" | "--minimized" | "--silent"));
+    if helper {
+        let open_ui = args.iter().any(|arg| arg == "--show");
+        tray::run_helper(open_ui);
+        return Ok(());
+    }
+    let Some(gate) = gate::claim_ui() else {
+        return Ok(());
     };
+    gate::spawn_tray_helper();
     eframe::run_native(
         "EasyTier Native",
-        options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, start_hidden)))),
+        native_options(),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, gate)))),
     )
+}
+
+fn native_options() -> eframe::NativeOptions {
+    let (icon_w, icon_h, icon_rgba) = app_icon();
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1120.0, 760.0])
+            .with_min_inner_size([960.0, 640.0])
+            .with_title("EasyTier · 原生客户端")
+            .with_icon(egui::IconData {
+                rgba: icon_rgba,
+                width: icon_w,
+                height: icon_h,
+            }),
+        ..Default::default()
+    }
 }

@@ -22,17 +22,21 @@ fn request_id() -> String {
     format!("native-{t}-{n}")
 }
 
-/// Identifies this GUI process to the service. The service uses it to keep
-/// the shared instance running when another (older) GUI quits and asks for
-/// shutdown. Older services ignore the extra field.
+/// Identifies this app's user session to the service. UI and tray helper share
+/// one id so quitting either role is not mistaken for "another GUI is active";
+/// older clients on the same machine still use their own ids.
 fn client_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
-        let t = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        format!("native-ui-{}-{t}", std::process::id())
+        let profile = std::env::var("USERPROFILE").unwrap_or_default();
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        let machine = std::env::var("COMPUTERNAME").unwrap_or_default();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in format!("{machine}|{user}|{profile}").bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("native-ui-{hash:016x}")
     })
 }
 
@@ -167,7 +171,6 @@ pub enum Event {
 }
 
 pub enum Action {
-    SetVisible(bool),
     SetActive(String),
     Refresh,
     StartService,
@@ -238,7 +241,6 @@ pub fn shutdown(timeout: Duration) -> Result<(), String> {
 }
 
 struct LoopState {
-    visible: bool,
     active: Option<String>,
     instances: Vec<Instance>,
     cfg_cache: Option<(SystemTime, Vec<InstanceCfg>)>,
@@ -258,7 +260,6 @@ struct LoopState {
 impl LoopState {
     fn new() -> Self {
         Self {
-            visible: true,
             active: None,
             instances: Vec::new(),
             cfg_cache: None,
@@ -313,7 +314,7 @@ fn run(ctx: egui::Context, action_rx: Receiver<Action>, event_tx: Sender<Event>)
             }
         }
 
-        if st.visible {
+        {
             if LoopState::due(&st.last_service, Duration::from_millis(1000)) {
                 st.last_service = Some(Instant::now());
                 poll_service(&event_tx, &mut st);
@@ -386,15 +387,7 @@ fn run(ctx: egui::Context, action_rx: Receiver<Action>, event_tx: Sender<Event>)
             }
         }
 
-        // Slow heartbeat while hidden/minimized to the tray: it tells a shared
-        // service that this client is still alive, so another GUI quitting
-        // cannot shut the service down underneath running networks.
-        if !st.visible && LoopState::due(&st.last_service, Duration::from_secs(5)) {
-            st.last_service = Some(Instant::now());
-            let _ = pipe_request("service_status", &json!({}));
-        }
-
-        if st.visible || wake {
+        if wake {
             ctx.request_repaint();
         }
         match action_rx.recv_timeout(Duration::from_millis(200)) {
@@ -416,12 +409,6 @@ fn apply_action(
     ctx: &egui::Context,
 ) -> bool {
     match action {
-        Action::SetVisible(visible) => {
-            if st.visible != visible {
-                st.visible = visible;
-                st.reset();
-            }
-        }
         Action::SetActive(id) => {
             if st.active.as_deref() != Some(id.as_str()) {
                 st.active = Some(id);
@@ -940,7 +927,7 @@ fn ensure_service(allow_elevation: bool) -> Result<String, String> {
     Err(error)
 }
 
-fn pipe_request(command: &str, payload: &Value) -> Result<Value, String> {
+pub(crate) fn pipe_request(command: &str, payload: &Value) -> Result<Value, String> {
     let mut last = String::new();
     for attempt in 0..3 {
         match pipe_request_once(command, payload) {
@@ -1017,7 +1004,7 @@ fn text_field(value: &Value, key: &str) -> String {
         .to_owned()
 }
 
-fn fetch_instances() -> Result<Vec<Instance>, String> {
+pub(crate) fn fetch_instances() -> Result<Vec<Instance>, String> {
     let data = pipe_request("list_instances", &json!({}))?;
     let list = data.as_array().cloned().unwrap_or_default();
     Ok(list
