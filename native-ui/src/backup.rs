@@ -16,6 +16,9 @@ use crate::settings;
 
 const VAULT_SCHEMA: &str = "easytier-vault-v1";
 const DEFAULT_GIST_FILENAME: &str = "easytier-backup.etvault";
+const GIST_DESCRIPTION: &str = "EasyTier Encrypted Network Backup";
+/// Optional build-time GitHub OAuth App Client ID (public, Device Flow enabled).
+const BUILTIN_GITHUB_CLIENT_ID: Option<&str> = option_env!("EASYTIER_GITHUB_CLIENT_ID");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Channel {
@@ -89,6 +92,8 @@ pub struct BackupConfig {
     pub webdav_pass: String,
     pub gist_enabled: bool,
     pub gist_token: String,
+    pub gist_user: String,
+    pub gist_client_id: String,
     pub gist_id: String,
     pub gist_filename: String,
     pub last_backup_at: String,
@@ -107,6 +112,8 @@ impl Default for BackupConfig {
             webdav_pass: String::new(),
             gist_enabled: false,
             gist_token: String::new(),
+            gist_user: String::new(),
+            gist_client_id: BUILTIN_GITHUB_CLIENT_ID.unwrap_or("").to_owned(),
             gist_id: String::new(),
             gist_filename: DEFAULT_GIST_FILENAME.to_owned(),
             last_backup_at: String::new(),
@@ -135,6 +142,10 @@ struct StoredBackupConfig {
     gist_enabled: bool,
     #[serde(default)]
     gist_token: String,
+    #[serde(default)]
+    gist_user: String,
+    #[serde(default)]
+    gist_client_id: String,
     #[serde(default)]
     gist_id: String,
     #[serde(default)]
@@ -191,6 +202,11 @@ pub fn load_config() -> BackupConfig {
     } else {
         stored.gist_filename
     };
+    let gist_client_id = if stored.gist_client_id.trim().is_empty() {
+        BUILTIN_GITHUB_CLIENT_ID.unwrap_or("").to_owned()
+    } else {
+        stored.gist_client_id
+    };
     BackupConfig {
         passphrase: unprotect_secret(&stored.passphrase),
         local_enabled: stored.local_enabled,
@@ -201,6 +217,8 @@ pub fn load_config() -> BackupConfig {
         webdav_pass: unprotect_secret(&stored.webdav_pass),
         gist_enabled: stored.gist_enabled,
         gist_token: unprotect_secret(&stored.gist_token),
+        gist_user: stored.gist_user,
+        gist_client_id,
         gist_id: stored.gist_id,
         gist_filename,
         last_backup_at: stored.last_backup_at,
@@ -219,6 +237,8 @@ pub fn save_config(cfg: &BackupConfig) {
         webdav_pass: protect_secret(&cfg.webdav_pass),
         gist_enabled: cfg.gist_enabled,
         gist_token: protect_secret(&cfg.gist_token),
+        gist_user: cfg.gist_user.clone(),
+        gist_client_id: cfg.gist_client_id.clone(),
         gist_id: cfg.gist_id.clone(),
         gist_filename: cfg.gist_filename.clone(),
         last_backup_at: cfg.last_backup_at.clone(),
@@ -433,44 +453,306 @@ fn webdav_auth_header(user: &str, pass: &str) -> Option<String> {
     Some(format!("Basic {}", B64.encode(format!("{}:{pass}", user.trim()))))
 }
 
-fn upload_webdav(cfg: &BackupConfig, content: &str, proxy: &str) -> Result<(), String> {
-    let url = cfg.webdav_url.trim();
-    if url.is_empty() {
-        return Err("WebDAV 文件 URL 不能为空".to_owned());
+fn normalize_webdav_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("WebDAV 地址不能为空".to_owned());
     }
+    if trimmed.ends_with('/') {
+        return Ok(format!("{trimmed}{DEFAULT_GIST_FILENAME}"));
+    }
+    // If the last path segment has no extension (e.g. .../dav/easytier-backup),
+    // treat it as a folder path and append the default vault filename.
+    if let Some(after_scheme) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
+        if let Some(slash) = after_scheme.find('/') {
+            let path = &after_scheme[slash..];
+            let last_seg = path.rsplit('/').next().unwrap_or("");
+            if !last_seg.is_empty() && !last_seg.contains('.') {
+                return Ok(format!("{trimmed}/{DEFAULT_GIST_FILENAME}"));
+            }
+        }
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn ensure_webdav_dirs(agent: &ureq::Agent, file_url: &str, auth: Option<&str>) {
+    let Some((scheme, rest)) = file_url.split_once("://") else {
+        return;
+    };
+    let Some((host, path)) = rest.split_once('/') else {
+        return;
+    };
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.len() <= 1 {
+        return;
+    }
+    // Walk parent directories (excluding the final filename) and issue MKCOL.
+    // Skip the bare "/dav" root segment common to Jianguoyun / Nextcloud.
+    let mut cur = format!("{scheme}://{host}");
+    for (idx, seg) in segs[..segs.len() - 1].iter().enumerate() {
+        cur.push('/');
+        cur.push_str(seg);
+        if idx == 0 && seg.eq_ignore_ascii_case("dav") {
+            continue;
+        }
+        let mut req = agent
+            .request("MKCOL", &format!("{cur}/"))
+            .set("User-Agent", "easytier-native-client");
+        if let Some(a) = auth {
+            req = req.set("Authorization", a);
+        }
+        let _ = req.call();
+    }
+}
+
+fn format_webdav_err(action: &str, url: &str, err: ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(401, _) => {
+            format!("WebDAV {action}失败 (401)：用户名或应用密码错误")
+        }
+        ureq::Error::Status(403, _) => {
+            format!("WebDAV {action}拒绝访问 (403)：请确认应用密码权限，且勿在 /dav/ 根目录直传文件（当前目标：{url}）")
+        }
+        ureq::Error::Status(404, _) => {
+            format!("WebDAV {action}失败 (404)：远程文件或目录不存在（{url}）")
+        }
+        other => format!("WebDAV {action}失败：{other}"),
+    }
+}
+
+fn upload_webdav(cfg: &BackupConfig, content: &str, proxy: &str) -> Result<(), String> {
+    let url = normalize_webdav_url(&cfg.webdav_url)?;
     let agent = settings::build_agent(proxy)?;
+    let auth = webdav_auth_header(&cfg.webdav_user, &cfg.webdav_pass);
+    ensure_webdav_dirs(&agent, &url, auth.as_deref());
     let mut req = agent
-        .put(url)
+        .put(&url)
         .set("Content-Type", "application/json; charset=utf-8")
         .set("User-Agent", "easytier-native-client");
-    if let Some(auth) = webdav_auth_header(&cfg.webdav_user, &cfg.webdav_pass) {
-        req = req.set("Authorization", &auth);
+    if let Some(a) = auth.as_deref() {
+        req = req.set("Authorization", a);
     }
     req.send_string(content)
-        .map_err(|e| format!("WebDAV 上传失败：{e}"))?;
+        .map_err(|e| format_webdav_err("上传", &url, e))?;
     Ok(())
 }
 
 fn download_webdav(cfg: &BackupConfig, proxy: &str) -> Result<String, String> {
-    let url = cfg.webdav_url.trim();
-    if url.is_empty() {
-        return Err("WebDAV 文件 URL 不能为空".to_owned());
-    }
+    let url = normalize_webdav_url(&cfg.webdav_url)?;
     let agent = settings::build_agent(proxy)?;
-    let mut req = agent.get(url).set("User-Agent", "easytier-native-client");
+    let mut req = agent.get(&url).set("User-Agent", "easytier-native-client");
     if let Some(auth) = webdav_auth_header(&cfg.webdav_user, &cfg.webdav_pass) {
         req = req.set("Authorization", &auth);
     }
     req.call()
-        .map_err(|e| format!("WebDAV 下载失败：{e}"))?
+        .map_err(|e| format_webdav_err("下载", &url, e))?
         .into_string()
         .map_err(|e| format!("读取 WebDAV 响应失败：{e}"))
+}
+
+// ---------------------------------------------------------------------------
+// GitHub OAuth Device Flow + Automatic Gist Discovery
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct DeviceCodeInfo {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub interval_secs: u64,
+    pub expires_in_secs: u64,
+}
+
+pub fn effective_github_client_id(cfg: &BackupConfig) -> String {
+    let custom = cfg.gist_client_id.trim();
+    if !custom.is_empty() {
+        return custom.to_owned();
+    }
+    BUILTIN_GITHUB_CLIENT_ID.unwrap_or("").trim().to_owned()
+}
+
+pub fn start_github_device_flow(client_id: &str, proxy: &str) -> Result<DeviceCodeInfo, String> {
+    let cid = client_id.trim();
+    if cid.is_empty() {
+        return Err("请先填写 GitHub OAuth App Client ID（在 GitHub Developer Settings 创建并勾选 Enable Device Flow）".to_owned());
+    }
+    let agent = settings::build_agent(proxy)?;
+    let resp = agent
+        .post("https://github.com/login/device/code")
+        .set("Accept", "application/json")
+        .set("User-Agent", "easytier-native-client")
+        .send_form(&[("client_id", cid), ("scope", "gist")])
+        .map_err(|e| format!("请求 GitHub 设备码失败：{e}"))?;
+    let text = resp
+        .into_string()
+        .map_err(|e| format!("读取设备码响应失败：{e}"))?;
+    let val: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("解析设备码响应失败：{e}"))?;
+    if let Some(err) = val.get("error_description").and_then(serde_json::Value::as_str) {
+        return Err(format!("GitHub 拒绝设备码请求：{err}"));
+    }
+    let device_code = val
+        .get("device_code")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "设备码响应缺少 device_code".to_owned())?
+        .to_owned();
+    let user_code = val
+        .get("user_code")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "设备码响应缺少 user_code".to_owned())?
+        .to_owned();
+    let verification_uri = val
+        .get("verification_uri")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("https://github.com/login/device")
+        .to_owned();
+    let interval_secs = val
+        .get("interval")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(5)
+        .max(5);
+    let expires_in_secs = val
+        .get("expires_in")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(900);
+    Ok(DeviceCodeInfo {
+        device_code,
+        user_code,
+        verification_uri,
+        interval_secs,
+        expires_in_secs,
+    })
+}
+
+pub fn poll_github_device_token(
+    client_id: &str,
+    info: &DeviceCodeInfo,
+    proxy: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(String, String), String> {
+    let agent = settings::build_agent(proxy)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(info.expires_in_secs);
+    let mut interval = info.interval_secs;
+
+    while std::time::Instant::now() < deadline {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("已取消 GitHub 设备码授权".to_owned());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(interval));
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("已取消 GitHub 设备码授权".to_owned());
+        }
+
+        let resp = match agent
+            .post("https://github.com/login/oauth/access_token")
+            .set("Accept", "application/json")
+            .set("User-Agent", "easytier-native-client")
+            .send_form(&[
+                ("client_id", client_id.trim()),
+                ("device_code", info.device_code.as_str()),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ]) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let Ok(text) = resp.into_string() else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if let Some(token) = val.get("access_token").and_then(serde_json::Value::as_str) {
+            let user = fetch_github_user(&agent, token).unwrap_or_default();
+            return Ok((token.to_owned(), user));
+        }
+        match val.get("error").and_then(serde_json::Value::as_str) {
+            Some("authorization_pending") => continue,
+            Some("slow_down") => {
+                interval += 5;
+                continue;
+            }
+            Some("expired_token") => return Err("设备码已过期，请重新获取".to_owned()),
+            Some("access_denied") => return Err("你取消了 GitHub 授权".to_owned()),
+            Some(other) => {
+                let desc = val
+                    .get("error_description")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(other);
+                return Err(format!("GitHub 授权失败：{desc}"));
+            }
+            None => continue,
+        }
+    }
+    Err("等待 GitHub 授权超时，请重试".to_owned())
+}
+
+fn fetch_github_user(agent: &ureq::Agent, token: &str) -> Result<String, String> {
+    let text = agent
+        .get("https://api.github.com/user")
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/vnd.github+json")
+        .set("User-Agent", "easytier-native-client")
+        .call()
+        .map_err(|e| format!("{e}"))?
+        .into_string()
+        .map_err(|e| format!("{e}"))?;
+    let val: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{e}"))?;
+    Ok(val
+        .get("login")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned())
+}
+
+fn find_backup_gist(
+    agent: &ureq::Agent,
+    token: &str,
+    preferred_filename: &str,
+) -> Result<Option<String>, String> {
+    if token.is_empty() {
+        return Ok(None);
+    }
+    let text = agent
+        .get("https://api.github.com/gists?per_page=100")
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/vnd.github+json")
+        .set("User-Agent", "easytier-native-client")
+        .call()
+        .map_err(|e| format!("查询 GitHub Gist 列表失败：{e}"))?
+        .into_string()
+        .map_err(|e| format!("读取 Gist 列表失败：{e}"))?;
+    let list: Vec<serde_json::Value> = serde_json::from_str(&text)
+        .map_err(|e| format!("解析 Gist 列表失败：{e}"))?;
+    for item in &list {
+        let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let desc = item
+            .get("description")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let has_file = item
+            .get("files")
+            .and_then(serde_json::Value::as_object)
+            .map(|files| {
+                files.contains_key(preferred_filename)
+                    || files.keys().any(|k| k.ends_with(".etvault"))
+            })
+            .unwrap_or(false);
+        if has_file || desc == GIST_DESCRIPTION {
+            return Ok(Some(id.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 fn upload_gist(cfg: &BackupConfig, content: &str, proxy: &str) -> Result<String, String> {
     let token = cfg.gist_token.trim();
     if token.is_empty() {
-        return Err("GitHub Token 不能为空（需具备 gist 权限）".to_owned());
+        return Err("请先通过设备码登录 GitHub（或在高级设置中填写 Token）".to_owned());
     }
     let filename = if cfg.gist_filename.trim().is_empty() {
         DEFAULT_GIST_FILENAME
@@ -478,7 +760,12 @@ fn upload_gist(cfg: &BackupConfig, content: &str, proxy: &str) -> Result<String,
         cfg.gist_filename.trim()
     };
     let agent = settings::build_agent(proxy)?;
-    let gist_id = cfg.gist_id.trim();
+    let mut gist_id = cfg.gist_id.trim().to_owned();
+    if gist_id.is_empty() {
+        if let Ok(Some(found)) = find_backup_gist(&agent, token, filename) {
+            gist_id = found;
+        }
+    }
 
     let mut files = serde_json::Map::new();
     files.insert(
@@ -486,7 +773,7 @@ fn upload_gist(cfg: &BackupConfig, content: &str, proxy: &str) -> Result<String,
         serde_json::json!({ "content": content }),
     );
     let body = serde_json::json!({
-        "description": "EasyTier Encrypted Network Backup",
+        "description": GIST_DESCRIPTION,
         "public": false,
         "files": files,
     });
@@ -517,17 +804,27 @@ fn upload_gist(cfg: &BackupConfig, content: &str, proxy: &str) -> Result<String,
     Ok(val
         .get("id")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or(gist_id)
+        .unwrap_or(&gist_id)
         .to_owned())
 }
 
 fn download_gist(cfg: &BackupConfig, proxy: &str) -> Result<String, String> {
-    let gist_id = cfg.gist_id.trim();
-    if gist_id.is_empty() {
-        return Err("请填写要恢复的 GitHub Gist ID".to_owned());
-    }
     let token = cfg.gist_token.trim();
+    let preferred = if cfg.gist_filename.trim().is_empty() {
+        DEFAULT_GIST_FILENAME
+    } else {
+        cfg.gist_filename.trim()
+    };
     let agent = settings::build_agent(proxy)?;
+    let mut gist_id = cfg.gist_id.trim().to_owned();
+    if gist_id.is_empty() {
+        if token.is_empty() {
+            return Err("请先通过设备码登录 GitHub（或填写 Gist ID）".to_owned());
+        }
+        gist_id = find_backup_gist(&agent, token, preferred)?
+            .ok_or_else(|| "未在你的 GitHub 账号下找到 EasyTier 备份 Gist".to_owned())?;
+    }
+
     let mut req = agent
         .get(&format!("https://api.github.com/gists/{gist_id}"))
         .set("Accept", "application/vnd.github+json")
@@ -547,11 +844,6 @@ fn download_gist(cfg: &BackupConfig, proxy: &str) -> Result<String, String> {
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "Gist 中未找到任何文件".to_owned())?;
 
-    let preferred = if cfg.gist_filename.trim().is_empty() {
-        DEFAULT_GIST_FILENAME
-    } else {
-        cfg.gist_filename.trim()
-    };
     let entry = files
         .get(preferred)
         .or_else(|| files.iter().find(|(k, _)| k.ends_with(".etvault")).map(|(_, v)| v))

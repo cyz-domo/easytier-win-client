@@ -101,6 +101,8 @@ enum BackupMsg {
         replace: bool,
         result: Result<backup::VaultPayload, String>,
     },
+    DeviceCode(Result<backup::DeviceCodeInfo, String>),
+    DeviceToken(Result<(String, String), String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -861,6 +863,10 @@ struct App {
     backup_rx: Option<Receiver<BackupMsg>>,
     backup_restore_replace: bool,
     backup_channel_tab: usize,
+    backup_gist_advanced: bool,
+    backup_device_code: Option<backup::DeviceCodeInfo>,
+    backup_device_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    backup_device_rx: Option<Receiver<BackupMsg>>,
     actions: Sender<service::Action>,
     events: Receiver<service::Event>,
     #[cfg(windows)]
@@ -1007,6 +1013,10 @@ impl App {
             backup_rx: None,
             backup_restore_replace: false,
             backup_channel_tab: 0,
+            backup_gist_advanced: false,
+            backup_device_code: None,
+            backup_device_cancel: None,
+            backup_device_rx: None,
             actions,
             events,
             #[cfg(windows)]
@@ -2803,7 +2813,119 @@ impl App {
         });
     }
 
+    fn start_github_device_login(&mut self, ctx: &egui::Context) {
+        self.cancel_github_device_login();
+        backup::save_config(&self.backup_cfg);
+        let client_id = backup::effective_github_client_id(&self.backup_cfg);
+        if client_id.is_empty() {
+            let msg = "请先填写 GitHub OAuth App Client ID（或在高级设置中填写 Token）".to_owned();
+            self.backup_status = Some((msg.clone(), false));
+            self.toast(ctx, msg, false);
+            return;
+        }
+        let proxy = self.effective_proxy();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.backup_device_cancel = Some(cancel);
+        self.backup_device_rx = Some(rx);
+        self.backup_device_code = None;
+        self.backup_status = Some(("正在向 GitHub 请求设备授权码…".to_owned(), true));
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            match backup::start_github_device_flow(&client_id, &proxy) {
+                Ok(info) => {
+                    let info_clone = info.clone();
+                    let _ = tx.send(BackupMsg::DeviceCode(Ok(info)));
+                    repaint.request_repaint();
+                    let token_res =
+                        backup::poll_github_device_token(&client_id, &info_clone, &proxy, &cancel_bg);
+                    let _ = tx.send(BackupMsg::DeviceToken(token_res));
+                    repaint.request_repaint();
+                }
+                Err(e) => {
+                    let _ = tx.send(BackupMsg::DeviceCode(Err(e)));
+                    repaint.request_repaint();
+                }
+            }
+        });
+    }
+
+    fn cancel_github_device_login(&mut self) {
+        if let Some(flag) = self.backup_device_cancel.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.backup_device_code = None;
+        self.backup_device_rx = None;
+    }
+
     fn poll_backup(&mut self, ctx: &egui::Context) {
+        // Poll GitHub Device Flow messages independently so user can cancel anytime.
+        let mut device_msgs = Vec::new();
+        let mut device_done = false;
+        if let Some(rx) = self.backup_device_rx.as_ref() {
+            loop {
+                match rx.try_recv() {
+                    Ok(m) => device_msgs.push(m),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        device_done = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if device_done {
+            self.backup_device_rx = None;
+            self.backup_device_cancel = None;
+        }
+        for dmsg in device_msgs {
+            match dmsg {
+                BackupMsg::DeviceCode(Ok(info)) => {
+                    ctx.copy_text(info.user_code.clone());
+                    ctx.open_url(egui::OpenUrl::new_tab(&info.verification_uri));
+                    self.backup_status = Some((
+                        format!("设备码 {} 已复制并打开浏览器，请在 GitHub 页面粘贴授权…", info.user_code),
+                        true,
+                    ));
+                    self.toast(ctx, format!("设备码 {} 已复制，请在浏览器完成授权", info.user_code), true);
+                    self.backup_device_code = Some(info);
+                }
+                BackupMsg::DeviceCode(Err(e)) => {
+                    self.backup_device_code = None;
+                    self.backup_device_rx = None;
+                    self.backup_device_cancel = None;
+                    self.backup_status = Some((e.clone(), false));
+                    self.toast(ctx, e, false);
+                }
+                BackupMsg::DeviceToken(Ok((token, user))) => {
+                    self.backup_device_code = None;
+                    self.backup_device_rx = None;
+                    self.backup_device_cancel = None;
+                    self.backup_cfg.gist_token = token;
+                    self.backup_cfg.gist_user = user.clone();
+                    self.backup_cfg.gist_enabled = true;
+                    backup::save_config(&self.backup_cfg);
+                    let who = if user.is_empty() {
+                        "GitHub".to_owned()
+                    } else {
+                        format!("@{user}")
+                    };
+                    let msg = format!("已成功授权 {who}，现在可直接一键加密备份或恢复！");
+                    self.backup_status = Some((msg.clone(), true));
+                    self.toast(ctx, msg, true);
+                }
+                BackupMsg::DeviceToken(Err(e)) => {
+                    self.backup_device_code = None;
+                    self.backup_device_rx = None;
+                    self.backup_device_cancel = None;
+                    self.backup_status = Some((e.clone(), false));
+                    self.toast(ctx, e, false);
+                }
+                _ => {}
+            }
+        }
+
         let Some(rx) = self.backup_rx.as_ref() else {
             return;
         };
@@ -2869,6 +2991,7 @@ impl App {
                     self.toast(ctx, e, false);
                 }
             },
+            BackupMsg::DeviceCode(_) | BackupMsg::DeviceToken(_) => {}
         }
     }
 
@@ -4314,12 +4437,12 @@ impl App {
                             });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                form_label(ui, "文件完整 URL");
+                                form_label(ui, "目录或文件 URL");
                                 if ui
                                     .add_sized(
                                         [field_w, CONTROL_H],
                                         egui::TextEdit::singleline(&mut self.backup_cfg.webdav_url)
-                                            .hint_text("https://dav.jianguoyun.com/dav/EasyTier/easytier-backup.etvault"),
+                                            .hint_text("https://dav.jianguoyun.com/dav/EasyTier/（自动建目录与文件名）"),
                                     )
                                     .changed()
                                 {
@@ -4366,6 +4489,8 @@ impl App {
                             }
                         }
                         _ => {
+                            let logged_in = !self.backup_cfg.gist_token.trim().is_empty();
+                            let waiting_device = self.backup_device_rx.is_some();
                             ui.horizontal(|ui| {
                                 form_label(ui, "启用 Gist");
                                 if kit::switch(ui, self.backup_cfg.gist_enabled) {
@@ -4373,63 +4498,200 @@ impl App {
                                     changed = true;
                                 }
                                 ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new("私有 Gist 存储密文，自带版本历史；复用上方网络代理")
-                                        .size(FONT_XS)
-                                        .color(DIM()),
-                                );
-                            });
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                form_label(ui, "GitHub Token");
-                                if ui
-                                    .add_sized(
-                                        [field_w, CONTROL_H],
-                                        egui::TextEdit::singleline(&mut self.backup_cfg.gist_token)
-                                            .password(!self.backup_show_secrets)
-                                            .hint_text("仅需勾选 gist 权限的 Personal Access Token"),
+                                if logged_in {
+                                    let who = if self.backup_cfg.gist_user.is_empty() {
+                                        "已授权 GitHub".to_owned()
+                                    } else {
+                                        format!("已授权 @{}", self.backup_cfg.gist_user)
+                                    };
+                                    kit::chip(ui, &who, OK(), OK().gamma_multiply(0.14));
+                                    if kit::button(
+                                        ui,
+                                        kit::Btn::new("退出登录").kind(kit::BtnKind::Ghost),
                                     )
-                                    .changed()
-                                {
-                                    changed = true;
+                                    .clicked()
+                                    {
+                                        self.backup_cfg.gist_token.clear();
+                                        self.backup_cfg.gist_user.clear();
+                                        self.backup_cfg.gist_id.clear();
+                                        changed = true;
+                                        self.toast(ctx, "已退出 GitHub Gist 授权", true);
+                                    }
+                                } else {
+                                    ui.label(
+                                        RichText::new("通过设备码授权一次即可自动发现/创建私有 Gist，无需手填 Gist ID")
+                                            .size(FONT_XS)
+                                            .color(DIM()),
+                                    );
                                 }
                             });
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                form_label(ui, "Gist ID");
-                                if ui
-                                    .add_sized(
-                                        [field_w, CONTROL_H],
-                                        egui::TextEdit::singleline(&mut self.backup_cfg.gist_id)
-                                            .hint_text("留空则在首次备份时自动创建私有 Gist 并回填"),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            });
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                form_label(ui, "文件名");
-                                if ui
-                                    .add_sized(
-                                        [field_w, CONTROL_H],
-                                        egui::TextEdit::singleline(&mut self.backup_cfg.gist_filename)
-                                            .hint_text("easytier-backup.etvault"),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            });
+
                             ui.add_space(8.0);
-                            if kit::button(
-                                ui,
-                                kit::Btn::new("从 GitHub Gist 恢复").enabled(!busy),
-                            )
-                            .clicked()
-                            {
-                                self.start_restore(ctx, backup::Channel::Gist);
+                            if let Some(info) = self.backup_device_code.clone() {
+                                egui::Frame::new()
+                                    .fill(CARD())
+                                    .stroke(Stroke::new(1.0, ACCENT().gamma_multiply(0.45)))
+                                    .corner_radius(CornerRadius::same(RADIUS))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("一次性设备码：").size(FONT_SM).color(MUTED()));
+                                            ui.label(
+                                                RichText::new(&info.user_code)
+                                                    .font(bold_font(FONT_XL))
+                                                    .color(ACCENT()),
+                                            );
+                                            ui.add_space(8.0);
+                                            if kit::button(ui, kit::Btn::new("复制并打开授权页").kind(kit::BtnKind::Primary)).clicked() {
+                                                ctx.copy_text(info.user_code.clone());
+                                                ctx.open_url(egui::OpenUrl::new_tab(&info.verification_uri));
+                                                self.toast(ctx, "已复制设备码并打开浏览器", true);
+                                            }
+                                            if kit::button(ui, kit::Btn::new("取消").kind(kit::BtnKind::Ghost)).clicked() {
+                                                self.cancel_github_device_login();
+                                                self.backup_status = Some(("已取消设备码授权".to_owned(), false));
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(format!("等待你在 {} 完成授权…", info.verification_uri))
+                                                .size(FONT_XS)
+                                                .color(DIM()),
+                                        );
+                                    });
+                            } else if !logged_in {
+                                if backup::effective_github_client_id(&self.backup_cfg).is_empty() {
+                                    ui.horizontal(|ui| {
+                                        form_label(ui, "OAuth Client ID");
+                                        if ui
+                                            .add_sized(
+                                                [field_w - 90.0, CONTROL_H],
+                                                egui::TextEdit::singleline(&mut self.backup_cfg.gist_client_id)
+                                                    .hint_text("GitHub OAuth App Client ID（勾选 Enable Device Flow）"),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                        if kit::button(ui, kit::Btn::new("创建 App").kind(kit::BtnKind::Ghost)).clicked() {
+                                            ctx.open_url(egui::OpenUrl::new_tab("https://github.com/settings/developers"));
+                                        }
+                                    });
+                                    ui.add_space(6.0);
+                                }
+                                ui.horizontal(|ui| {
+                                    if kit::button(
+                                        ui,
+                                        kit::Btn::new(if waiting_device {
+                                            "请求设备码中…"
+                                        } else {
+                                            "设备码一键登录 GitHub"
+                                        })
+                                        .kind(kit::BtnKind::Primary)
+                                        .enabled(!waiting_device && !busy),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.start_github_device_login(ctx);
+                                    }
+                                    if kit::button(
+                                        ui,
+                                        kit::Btn::new(if self.backup_gist_advanced {
+                                            "收起高级设置"
+                                        } else {
+                                            "高级 / 手动 Token"
+                                        })
+                                        .kind(kit::BtnKind::Ghost),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.backup_gist_advanced = !self.backup_gist_advanced;
+                                    }
+                                });
+                            } else {
+                                ui.horizontal(|ui| {
+                                    if kit::button(
+                                        ui,
+                                        kit::Btn::new("从 GitHub Gist 恢复").enabled(!busy),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.start_restore(ctx, backup::Channel::Gist);
+                                    }
+                                    if kit::button(
+                                        ui,
+                                        kit::Btn::new(if self.backup_gist_advanced {
+                                            "收起高级设置"
+                                        } else {
+                                            "高级设置"
+                                        })
+                                        .kind(kit::BtnKind::Ghost),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.backup_gist_advanced = !self.backup_gist_advanced;
+                                    }
+                                });
+                            }
+
+                            if self.backup_gist_advanced {
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    form_label(ui, "OAuth Client ID");
+                                    if ui
+                                        .add_sized(
+                                            [field_w, CONTROL_H],
+                                            egui::TextEdit::singleline(&mut self.backup_cfg.gist_client_id)
+                                                .hint_text("可选：自定义 GitHub OAuth App Client ID"),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    form_label(ui, "GitHub Token");
+                                    if ui
+                                        .add_sized(
+                                            [field_w, CONTROL_H],
+                                            egui::TextEdit::singleline(&mut self.backup_cfg.gist_token)
+                                                .password(!self.backup_show_secrets)
+                                                .hint_text("可选：手动填入具备 gist 权限的 Token"),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    form_label(ui, "Gist ID");
+                                    if ui
+                                        .add_sized(
+                                            [field_w, CONTROL_H],
+                                            egui::TextEdit::singleline(&mut self.backup_cfg.gist_id)
+                                                .hint_text("通常留空即可，备份/恢复会自动发现或创建"),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    form_label(ui, "文件名");
+                                    if ui
+                                        .add_sized(
+                                            [field_w, CONTROL_H],
+                                            egui::TextEdit::singleline(&mut self.backup_cfg.gist_filename)
+                                                .hint_text("easytier-backup.etvault"),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                });
                             }
                         }
                     }
