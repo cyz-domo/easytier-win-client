@@ -4195,7 +4195,11 @@ impl App {
 
         if shown == 0 {
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
-            let message = if self.routes.is_empty() { "等待内核心路由数据…" } else { "当前筛选条件下没有路由" };
+            let message = if self.routes.is_empty() {
+                i18n::t("等待内核路由数据…", "Waiting for routing table…")
+            } else {
+                i18n::t("当前筛选条件下没有路由", "No matching routes")
+            };
             txt(&p, Pos2::new(row.left() + 14.0, row.center().y), Align2::LEFT_CENTER, message, FONT_BASE, DIM());
         }
     }
@@ -4203,17 +4207,17 @@ impl App {
     fn proxy_label(&self) -> String {
         let value = self.kernel_proxy.as_str();
         if value == "direct" || value.is_empty() {
-            "直连 GitHub".to_owned()
+            i18n::t("直连 GitHub", "Direct (GitHub)").to_owned()
         } else if value == "mirror" {
             if self.custom_proxy.trim().is_empty() {
-                "自定义镜像前缀（未填写）".to_owned()
+                i18n::t("自定义镜像前缀（未填写）", "Custom Mirror (empty)").to_owned()
             } else {
-                format!("镜像：{}", truncate(&self.custom_proxy, 36))
+                format!("{}{}", i18n::t("镜像：", "Mirror: "), truncate(&self.custom_proxy, 36))
             }
         } else if let Some(addr) = value.strip_prefix("local:") {
             match self.proxies.iter().find(|p| p.addr == addr) {
                 Some(proxy) => format!("{} · {}", proxy.label, proxy.addr),
-                None => format!("本地代理 {addr}"),
+                None => format!("{} {addr}", i18n::t("本地代理", "Local Proxy")),
             }
         } else {
             value.to_owned()
@@ -4525,16 +4529,23 @@ impl App {
                 };
                 ui.add_space(2.0);
                 let text = if path.is_empty() {
-                    "注册表值缺失".to_owned()
+                    i18n::t("注册表值缺失", "Registry entry missing").to_owned()
                 } else {
-                    format!("注册路径：{path}")
+                    format!("{}{path}", i18n::t("注册路径：", "Registered path: "))
                 };
                 ui.label(RichText::new(truncate(&text, 96)).size(FONT_SM).color(if mismatch { WARN() } else { MUTED() }));
                 if mismatch {
-                    ui.label(RichText::new("注册路径与当前程序位置不一致，自启动将无法生效。").size(FONT_SM).color(WARN()));
-                    if kit::button(ui, kit::Btn::new("修复自启路径")).clicked() {
+                    ui.label(
+                        RichText::new(i18n::t(
+                            "注册路径与当前程序位置不一致，自启动将无法生效。",
+                            "Registered path does not match current executable; startup may fail.",
+                        ))
+                        .size(FONT_SM)
+                        .color(WARN()),
+                    );
+                    if kit::button(ui, kit::Btn::new(i18n::t("修复自启路径", "Fix Startup Path"))).clicked() {
                         let _ = self.actions.send(service::Action::AutostartSet { enabled: true, minimized: registered_min });
-                        self.toast(&ctx, "正在重新注册自启动…", true);
+                        self.toast(&ctx, i18n::t("正在重新注册自启动…", "Re-registering startup entry…"), true);
                     }
                 }
             }
