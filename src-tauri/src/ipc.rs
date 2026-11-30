@@ -58,14 +58,31 @@ pub fn error(req: &Request, code: &str, message: impl Into<String>) -> Response 
 }
 pub fn read_request<R: BufRead>(reader: &mut R) -> Result<Request, String> {
     let mut line = Vec::new();
-    let n = reader
-        .read_until(b'\n', &mut line)
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err("eof".into());
-    }
-    if line.len() > MAX_MESSAGE || (!line.contains(&b'\n') && line.len() >= MAX_MESSAGE) {
-        return Err("message_too_large".into());
+    loop {
+        let buf = reader.fill_buf().map_err(|e| e.to_string())?;
+        if buf.is_empty() {
+            if line.is_empty() {
+                return Err("eof".into());
+            }
+            break;
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if line.len() + take > MAX_MESSAGE {
+                reader.consume(take);
+                return Err("message_too_large".into());
+            }
+            line.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            break;
+        }
+        let len = buf.len();
+        if line.len() + len > MAX_MESSAGE {
+            reader.consume(len);
+            return Err("message_too_large".into());
+        }
+        line.extend_from_slice(buf);
+        reader.consume(len);
     }
     let request: Request =
         serde_json::from_slice(&line).map_err(|e| format!("invalid_request: {e}"))?;

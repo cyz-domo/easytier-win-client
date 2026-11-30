@@ -148,16 +148,59 @@ pub fn detect_local_proxies() -> Vec<LocalProxy> {
     found
 }
 
+fn hidden_reg(args: &[&str]) -> Command {
+    let mut cmd = Command::new("reg");
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+fn system_proxy_enabled() -> bool {
+    let Ok(out) = hidden_reg(&[
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        "/v",
+        "ProxyEnable",
+    ])
+    .output() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("ProxyEnable") else {
+            continue;
+        };
+        let Some(idx) = rest.find("REG_DWORD") else {
+            continue;
+        };
+        let raw = rest[idx + "REG_DWORD".len()..].trim();
+        let val = raw
+            .strip_prefix("0x")
+            .or_else(|| raw.strip_prefix("0X"))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .or_else(|| raw.parse::<u32>().ok())
+            .unwrap_or(0);
+        return val != 0;
+    }
+    false
+}
+
 fn system_proxy() -> Option<String> {
-    let out = Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-            "/v",
-            "ProxyServer",
-        ])
-        .output()
-        .ok()?;
+    if !system_proxy_enabled() {
+        return None;
+    }
+    let out = hidden_reg(&[
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        "/v",
+        "ProxyServer",
+    ])
+    .output()
+    .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     for line in text.lines() {
         let Some(rest) = line.trim().strip_prefix("ProxyServer") else {
@@ -209,10 +252,7 @@ fn probe(addr: &str) -> bool {
 
 pub fn read_autostart() -> Autostart {
     let mut state = Autostart::default();
-    let Ok(out) = Command::new("reg")
-        .args(["query", RUN_KEY, "/v", VALUE_NAME])
-        .output()
-    else {
+    let Ok(out) = hidden_reg(&["query", RUN_KEY, "/v", VALUE_NAME]).output() else {
         return state;
     };
     if !out.status.success() {
@@ -417,12 +457,11 @@ pub fn write_autostart(enabled: bool, minimized: bool) -> Result<(), String> {
         } else {
             format!("\"{}\" --tray --show", exe.display())
         };
-        let out = Command::new("reg")
-            .args([
-                "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", value.as_str(), "/f",
-            ])
-            .output()
-            .map_err(|e| format!("写入自启动失败：{e}"))?;
+        let out = hidden_reg(&[
+            "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", value.as_str(), "/f",
+        ])
+        .output()
+        .map_err(|e| format!("写入自启动失败：{e}"))?;
         if !out.status.success() {
             return Err(format!(
                 "写入自启动失败：{}",
@@ -430,9 +469,7 @@ pub fn write_autostart(enabled: bool, minimized: bool) -> Result<(), String> {
             ));
         }
     } else {
-        let _ = Command::new("reg")
-            .args(["delete", RUN_KEY, "/v", VALUE_NAME, "/f"])
-            .output();
+        let _ = hidden_reg(&["delete", RUN_KEY, "/v", VALUE_NAME, "/f"]).output();
     }
     Ok(())
 }

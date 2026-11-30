@@ -94,6 +94,10 @@ pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
     if url.is_empty() {
         return Err("更新清单缺少下载地址".to_owned());
     }
+    let sha256 = text(asset, "sha256").to_lowercase();
+    if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("更新清单缺少有效的 SHA-256 校验值".to_owned());
+    }
     let manifest_version = text(&manifest, "version");
     Ok(Some(Offer {
         version: if manifest_version.is_empty() {
@@ -104,7 +108,7 @@ pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
         tag,
         notes: text(&manifest, "notes"),
         url,
-        sha256: text(asset, "sha256").to_lowercase(),
+        sha256,
         size: asset.get("size").and_then(Value::as_u64).unwrap_or(0),
         proxy,
     }))
@@ -158,12 +162,14 @@ pub fn download(
     }
     file.flush().map_err(|e| format!("写入更新文件失败：{e}"))?;
     drop(file);
-    if !offer.sha256.is_empty() {
-        let digest = format!("{:x}", hasher.finalize());
-        if digest != offer.sha256 {
-            let _ = std::fs::remove_file(&part_path);
-            return Err("更新包校验失败（SHA-256 不匹配），请重试".to_owned());
-        }
+    if offer.sha256.len() != 64 || !offer.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err("更新包缺少有效的 SHA-256 校验值".to_owned());
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    if digest != offer.sha256 {
+        let _ = std::fs::remove_file(&part_path);
+        return Err("更新包校验失败（SHA-256 不匹配），请重试".to_owned());
     }
     let _ = std::fs::remove_file(&final_path);
     std::fs::rename(&part_path, &final_path).map_err(|e| format!("保存更新文件失败：{e}"))?;

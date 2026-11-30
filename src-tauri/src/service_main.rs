@@ -317,7 +317,7 @@ mod windows_service {
             let _ = config_store::save(&state_path, &state.lock().unwrap());
         }
         let tasks: Tasks = Arc::new(Mutex::new(HashMap::new()));
-        let update_lock = Arc::new(Mutex::new(false));
+        let update_lock: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         // Watchdog: while the service runs, bring back any network whose core
         // died (crash, OOM kill) instead of just reporting it as stopped.
         {
@@ -406,10 +406,14 @@ mod windows_service {
     /// (instance id, pid) pairs. Orphans prove the network was running when
     /// the service died.
     fn find_orphan_cores(instance_ids: &[String]) -> Vec<(String, u32)> {
-        if instance_ids.is_empty() {
+        let safe_ids: Vec<&String> = instance_ids
+            .iter()
+            .filter(|id| runtime_manager::is_valid_instance_id(id))
+            .collect();
+        if safe_ids.is_empty() {
             return Vec::new();
         }
-        let pattern = instance_ids
+        let pattern = safe_ids
             .iter()
             .map(|id| format!("easytier-{id}\\.toml"))
             .collect::<Vec<_>>()
@@ -451,27 +455,34 @@ mod windows_service {
     /// A blocked update worker can leave its task at a non-terminal phase and
     /// keep update_lock forever, which also disables the watchdog. Fail the
     /// task and release the lock once it makes no progress for a long while.
-    fn enforce_update_stall(tasks: &Tasks, update_lock: &Arc<Mutex<bool>>, logger: &ServiceLogger) {
+    fn enforce_update_stall(
+        tasks: &Tasks,
+        update_lock: &Arc<Mutex<Option<String>>>,
+        logger: &ServiceLogger,
+    ) {
         let now = task_timestamp();
-        let mut stalled: Option<String> = None;
+        let mut stalled: Option<(String, String)> = None;
         {
             let mut guard = tasks.lock().unwrap();
-            for task in guard.values_mut() {
+            for (id, task) in guard.iter_mut() {
                 if matches!(task.phase.as_str(), "completed" | "failed" | "cancelled") {
                     continue;
                 }
                 if now.saturating_sub(task.updated_at) < UPDATE_STALL_TIMEOUT_MS {
                     continue;
                 }
-                stalled = Some(format!("{}: {}", task.phase, task.message));
+                stalled = Some((id.clone(), format!("{}: {}", task.phase, task.message)));
                 task.phase = "failed".into();
                 task.message = "内核更新超时，任务已终止".into();
                 task.error = Some("update stalled".into());
                 task.updated_at = now;
             }
         }
-        if let Some(detail) = stalled {
-            *update_lock.lock().unwrap() = false;
+        if let Some((stalled_id, detail)) = stalled {
+            let mut lock = update_lock.lock().unwrap();
+            if lock.as_deref() == Some(stalled_id.as_str()) {
+                *lock = None;
+            }
             service_log(
                 logger,
                 "ERROR",
@@ -490,7 +501,7 @@ mod windows_service {
     fn watchdog(
         state: Arc<Mutex<config_store::ServiceState>>,
         runtime: Arc<Mutex<runtime_manager::RuntimeManager>>,
-        update_lock: Arc<Mutex<bool>>,
+        update_lock: Arc<Mutex<Option<String>>>,
         stopped: Arc<Mutex<bool>>,
         logger: ServiceLogger,
         tasks: Tasks,
@@ -508,7 +519,7 @@ mod windows_service {
             if *stopped.lock().unwrap() {
                 continue;
             }
-            let update_busy = *update_lock.lock().unwrap();
+            let update_busy = update_lock.lock().unwrap().is_some();
             if update_busy {
                 enforce_update_stall(&tasks, &update_lock, &logger);
                 continue;
@@ -620,7 +631,7 @@ mod windows_service {
         runtime: &Arc<Mutex<runtime_manager::RuntimeManager>>,
         path: &std::path::Path,
         tasks: &Tasks,
-        update_lock: &Arc<Mutex<bool>>,
+        update_lock: &Arc<Mutex<Option<String>>>,
         stopped_opt: &Arc<Mutex<bool>>,
         logger: &ServiceLogger,
     ) -> ipc::Response {
@@ -646,7 +657,18 @@ mod windows_service {
             Ok(v) => ipc::response(&req, v),
             Err((c, m)) => ipc::error(&req, c, m),
         };
-        if response.ok {
+        if response.ok
+            && matches!(
+                req.command.as_str(),
+                "sync_instance"
+                    | "remove_instance"
+                    | "start_instance"
+                    | "stop_instance"
+                    | "stop_all_instances"
+                    | "shutdown_service"
+                    | "set_auto_start"
+            )
+        {
             let _ = config_store::save(path, &state.lock().unwrap());
         } else if let Some(error) = &response.error {
             service_log(logger, "ERROR", format!("IPC {} failed: {}", req.command, error.message));
@@ -659,14 +681,13 @@ mod windows_service {
         state: &Arc<Mutex<config_store::ServiceState>>,
         runtime: &Arc<Mutex<runtime_manager::RuntimeManager>>,
         tasks: &Tasks,
-        update_lock: &Arc<Mutex<bool>>,
+        update_lock: &Arc<Mutex<Option<String>>>,
         stopped_opt: &Arc<Mutex<bool>>,
         logger: &ServiceLogger,
     ) -> Result<serde_json::Value, (&'static str, String)> {
         use config_store::DesiredState;
-        let mut s = state.lock().unwrap();
         service_log(logger, "INFO", format!("IPC request: {}", req.command));
-        if *update_lock.lock().unwrap()
+        if update_lock.lock().unwrap().is_some()
             && matches!(
                 req.command.as_str(),
                 "sync_instance"
@@ -683,6 +704,7 @@ mod windows_service {
                 Ok(serde_json::json!({"running": true, "protocol_version": ipc::PROTOCOL_VERSION}))
             }
             "list_instances" => {
+                let s = state.lock().unwrap();
                 let mut r = runtime.lock().unwrap();
                 Ok(serde_json::to_value(
                     s.instances
@@ -698,8 +720,11 @@ mod windows_service {
                     .get("instance_id")
                     .and_then(|v| v.as_str())
                     .ok_or(("invalid_request", "missing instance_id".into()))?;
-                if !s.instances.iter().any(|c| c.id == id) {
-                    return Err(("instance_not_found", "instance not found".into()));
+                {
+                    let s = state.lock().unwrap();
+                    if !s.instances.iter().any(|c| c.id == id) {
+                        return Err(("instance_not_found", "instance not found".into()));
+                    }
                 }
                 Ok(serde_json::json!({"instance_id": id, "text": runtime.lock().unwrap().logs_tail(id)}))
             }
@@ -709,8 +734,11 @@ mod windows_service {
                     .get("instance_id")
                     .and_then(|v| v.as_str())
                     .ok_or(("invalid_request", "missing instance_id".into()))?;
-                if !s.instances.iter().any(|c| c.id == id) {
-                    return Err(("instance_not_found", "instance not found".into()));
+                {
+                    let s = state.lock().unwrap();
+                    if !s.instances.iter().any(|c| c.id == id) {
+                        return Err(("instance_not_found", "instance not found".into()));
+                    }
                 }
                 runtime.lock().unwrap().clear_logs(id);
                 Ok(serde_json::json!({"instance_id": id, "cleared": true}))
@@ -733,6 +761,10 @@ mod windows_service {
                 }
                 let c: config_store::InstanceConfig = serde_json::from_value(payload)
                     .map_err(|e| ("invalid_request", e.to_string()))?;
+                if !runtime_manager::is_valid_instance_id(&c.id) {
+                    return Err(("invalid_request", "invalid instance id".into()));
+                }
+                let mut s = state.lock().unwrap();
                 if let Some(old) = s.instances.iter_mut().find(|x| x.id == c.id) {
                     *old = c.clone();
                 } else {
@@ -746,6 +778,7 @@ mod windows_service {
                     .get("instance_id")
                     .and_then(|v| v.as_str())
                     .ok_or(("invalid_request", "missing instance_id".into()))?;
+                let mut s = state.lock().unwrap();
                 if let Some(pos) = s.instances.iter().position(|x| x.id == id) {
                     if runtime.lock().unwrap().instance_running(id) {
                         return Err(("busy", "instance is running".into()));
@@ -767,6 +800,7 @@ mod windows_service {
                     .get("instance_id")
                     .and_then(|v| v.as_str())
                     .ok_or(("invalid_request", "missing instance_id".into()))?;
+                let mut s = state.lock().unwrap();
                 let c = s
                     .instances
                     .iter_mut()
@@ -781,9 +815,8 @@ mod windows_service {
                         .start(c)
                         .map_err(|e| ("core_not_found", e))?;
                     // Brief readiness probe. Only the runtime lock is released
-                    // between probes; the state lock taken at the top of
-                    // dispatch() is held until it returns, so these sleeps do
-                    // serialize other IPC requests.
+                    // between probes; the state lock taken here is held until
+                    // dispatch returns.
                     for _ in 0..3 {
                         if runtime.lock().unwrap().portal_ready(c) {
                             break;
@@ -802,6 +835,7 @@ mod windows_service {
                 Ok(serde_json::to_value(runtime.lock().unwrap().snapshot(c)).unwrap())
             }
             "stop_all_instances" => {
+                let mut s = state.lock().unwrap();
                 for c in s.instances.iter_mut() {
                     if c.desired_state == DesiredState::Running
                         || runtime.lock().unwrap().instance_running(&c.id)
@@ -827,6 +861,7 @@ mod windows_service {
                         "reason": "another client is active",
                     }));
                 }
+                let mut s = state.lock().unwrap();
                 for c in s.instances.iter_mut() {
                     if c.desired_state == DesiredState::Running
                         || runtime.lock().unwrap().instance_running(&c.id)
@@ -850,6 +885,7 @@ mod windows_service {
                     .get("auto_start")
                     .and_then(|v| v.as_bool())
                     .ok_or(("invalid_request", "missing auto_start".into()))?;
+                let mut s = state.lock().unwrap();
                 let c = s
                     .instances
                     .iter_mut()
@@ -883,6 +919,22 @@ mod windows_service {
                 let mut child = command
                     .spawn()
                     .map_err(|e| ("core_not_found", e.to_string()))?;
+                // Drain stdout/stderr concurrently so output >4KB cannot fill
+                // the pipe buffer and deadlock wait_timeout.
+                let stdout_handle = child.stdout.take().map(|mut pipe| {
+                    std::thread::spawn(move || {
+                        let mut buf = Vec::new();
+                        let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+                        buf
+                    })
+                });
+                let stderr_handle = child.stderr.take().map(|mut pipe| {
+                    std::thread::spawn(move || {
+                        let mut buf = Vec::new();
+                        let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+                        buf
+                    })
+                });
                 match wait_timeout::ChildExt::wait_timeout(
                     &mut child,
                     std::time::Duration::from_secs(5),
@@ -890,17 +942,20 @@ mod windows_service {
                 .map_err(|e| ("operation_timeout", e.to_string()))?
                 {
                     Some(status) => {
-                        let output = child
-                            .wait_with_output()
-                            .map_err(|e| ("operation_timeout", e.to_string()))?;
+                        let stdout = stdout_handle
+                            .and_then(|h| h.join().ok())
+                            .unwrap_or_default();
+                        let stderr = stderr_handle
+                            .and_then(|h| h.join().ok())
+                            .unwrap_or_default();
                         if status.success() {
-                            String::from_utf8(output.stdout)
+                            String::from_utf8(stdout)
                                 .map(serde_json::Value::String)
                                 .map_err(|e| ("invalid_response", e.to_string()))
                         } else {
                             Err((
                                 "operation_failed",
-                                String::from_utf8_lossy(&output.stderr).to_string(),
+                                String::from_utf8_lossy(&stderr).to_string(),
                             ))
                         }
                     }
@@ -957,11 +1012,12 @@ mod windows_service {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
                 let mut busy = update_lock.lock().unwrap();
-                if *busy {
+                if busy.is_some() {
                     return Err(("busy", "kernel update already running".into()));
                 }
-                *busy = true;
                 let task_id = format!("kernel-{}", task_timestamp());
+                *busy = Some(task_id.clone());
+                drop(busy);
                 prune_finished_tasks(&tasks);
                 tasks.lock().unwrap().insert(
                     task_id.clone(),
@@ -1003,7 +1059,10 @@ mod windows_service {
                             Some("update worker panicked".into()),
                             None,
                         );
-                        *lock3b.lock().unwrap() = false;
+                        let mut lock = lock3b.lock().unwrap();
+                        if lock.as_deref() == Some(id3.as_str()) {
+                            *lock = None;
+                        }
                         service_log(&logger3, "ERROR", "kernel update worker panicked");
                     }
                 });
@@ -1021,12 +1080,13 @@ mod windows_service {
             }
             "cancel_kernel_update" => {
                 kernel_updater::cancel_update();
-                *update_lock.lock().unwrap() = false;
+                let now = task_timestamp();
                 for task in tasks.lock().unwrap().values_mut() {
                     if !matches!(task.phase.as_str(), "completed" | "failed" | "cancelled") {
                         task.phase = "cancelled".into();
                         task.message = "用户取消了内核更新".into();
                         task.error = None;
+                        task.updated_at = now;
                     }
                 }
                 service_log(logger, "INFO", "kernel update cancelled by user");
@@ -1067,9 +1127,15 @@ mod windows_service {
         state: Arc<Mutex<config_store::ServiceState>>,
         runtime: Arc<Mutex<runtime_manager::RuntimeManager>>,
         tasks: Tasks,
-        update_lock: Arc<Mutex<bool>>,
+        update_lock: Arc<Mutex<Option<String>>>,
         logger: &ServiceLogger,
     ) {
+        let release_lock = || {
+            let mut lock = update_lock.lock().unwrap();
+            if lock.as_deref() == Some(task_id.as_str()) {
+                *lock = None;
+            }
+        };
         let finish = |phase: &str,
                       message: String,
                       error: Option<String>,
@@ -1077,7 +1143,7 @@ mod windows_service {
             let level = if matches!(phase, "failed" | "cancelled") { "ERROR" } else { "INFO" };
             service_log(logger, level, format!("kernel update finished: {phase} - {message}"));
             set_task(&tasks, &task_id, phase, message, 0, None, error, result);
-            *update_lock.lock().unwrap() = false;
+            release_lock();
         };
         let set_phase = |phase: &str, message: &str| {
             set_task(&tasks, &task_id, phase, message, 0, None, None, None);
@@ -1204,7 +1270,7 @@ mod windows_service {
                 None,
                 Some(result),
             );
-            *update_lock.lock().unwrap() = false;
+            release_lock();
         }
     }
 }

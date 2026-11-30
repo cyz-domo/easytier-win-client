@@ -67,6 +67,18 @@ const TABS: [(Tab, &str); 7] = [
     (Tab::Settings, "设置"),
 ];
 
+fn tab_icon(tab: Tab) -> icons::Icon {
+    match tab {
+        Tab::Status => icons::Icon::Activity,
+        Tab::Traffic => icons::Icon::Chart,
+        Tab::Peers => icons::Icon::Users,
+        Tab::Routes => icons::Icon::Route,
+        Tab::Config => icons::Icon::Sliders,
+        Tab::Logs => icons::Icon::Terminal,
+        Tab::Settings => icons::Icon::Gear,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UpdatePhase {
     Idle,
@@ -2279,22 +2291,27 @@ impl App {
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
 
-        let (brand, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::hover());
-        let icon_rect = Rect::from_center_size(
-            Pos2::new(brand.left() + 9.0, brand.center().y),
-            Vec2::splat(18.0),
+        let (brand, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
+        let icon_box = Rect::from_min_size(
+            Pos2::new(brand.left(), brand.center().y - 14.0),
+            Vec2::splat(28.0),
         );
+        p.rect_filled(icon_box, CornerRadius::same(8), CARD());
+        p.rect_stroke(icon_box, CornerRadius::same(8), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        let icon_rect = Rect::from_center_size(icon_box.center(), Vec2::splat(18.0));
         p.image(
             self.icon_tex.id(),
             icon_rect,
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
-        txt(&p, Pos2::new(brand.left() + 24.0, brand.center().y), Align2::LEFT_CENTER, "EasyTier", FONT_LG, TEXT());
-        txt(&p, Pos2::new(brand.left() + 26.0 + text_w("EasyTier", FONT_LG), brand.center().y), Align2::LEFT_CENTER, "native", FONT_XS, DIM());
-        let vw = text_w(VERSION, FONT_XS) + 14.0;
-        p.rect_filled(Rect::from_min_size(Pos2::new(brand.right() - vw, brand.center().y - 9.0), Vec2::new(vw, 18.0)), CornerRadius::same(9), CARD());
-        txt(&p, Pos2::new(brand.right() - vw / 2.0, brand.center().y), Align2::CENTER_CENTER, VERSION, FONT_XS, MUTED());
+        txt_bold(&p, Pos2::new(icon_box.right() + 9.0, brand.center().y - 6.0), Align2::LEFT_CENTER, "EasyTier", FONT_LG, TEXT());
+        txt(&p, Pos2::new(icon_box.right() + 9.0, brand.center().y + 8.0), Align2::LEFT_CENTER, "Native Client", FONT_XS, DIM());
+        let vw = text_w(VERSION, FONT_XS) + 12.0;
+        let vpill = Rect::from_min_size(Pos2::new(brand.right() - vw, brand.center().y - 9.0), Vec2::new(vw, 18.0));
+        p.rect_filled(vpill, CornerRadius::same(9), CARD());
+        p.rect_stroke(vpill, CornerRadius::same(9), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        txt(&p, vpill.center(), Align2::CENTER_CENTER, VERSION, FONT_XS, MUTED());
 
         ui.add_space(10.0);
         ui.add_sized([w, CONTROL_H], egui::TextEdit::singleline(&mut self.search).hint_text("搜索网络"));
@@ -2320,20 +2337,38 @@ impl App {
         let mut clicked: Option<String> = None;
         for inst in visible {
             let selected = active.as_deref() == Some(inst.id.as_str());
-            let (item, resp) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::click());
+            let (item, resp) = ui.allocate_exact_size(Vec2::new(w, 56.0), Sense::click());
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if selected || resp.hovered() {
+            if selected {
+                p.rect_filled(
+                    item.translate(Vec2::new(0.0, 1.5)),
+                    CornerRadius::same(RADIUS),
+                    Color32::from_black_alpha(if is_light() { 12 } else { 26 }),
+                );
                 p.rect_filled(item, CornerRadius::same(RADIUS), CARD());
-                p.rect_stroke(item, CornerRadius::same(RADIUS), Stroke::new(1.0, if selected { HOVER_STROKE() } else { BORDER() }), StrokeKind::Inside);
+                p.rect_stroke(
+                    item,
+                    CornerRadius::same(RADIUS),
+                    Stroke::new(1.0, ACCENT().gamma_multiply(if is_light() { 0.35 } else { 0.42 })),
+                    StrokeKind::Inside,
+                );
+                p.rect_filled(
+                    Rect::from_min_size(Pos2::new(item.left() + 1.0, item.top() + 11.0), Vec2::new(3.0, item.height() - 22.0)),
+                    CornerRadius::same(2),
+                    ACCENT(),
+                );
+            } else if resp.hovered() {
+                p.rect_filled(item, CornerRadius::same(RADIUS), HOVER_WEAK().gamma_multiply(0.65));
             }
             if selected {
-                p.rect_filled(Rect::from_min_size(Pos2::new(item.left(), item.top() + 10.0), Vec2::new(3.0, item.height() - 20.0)), CornerRadius::same(2), ACCENT());
+                txt_bold(&p, Pos2::new(item.left() + 14.0, item.top() + 10.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, TEXT());
+            } else {
+                txt(&p, Pos2::new(item.left() + 14.0, item.top() + 10.0), Align2::LEFT_TOP, truncate(&inst.name, 14), FONT_BODY, MUTED());
             }
-            txt(&p, Pos2::new(item.left() + 16.0, item.top() + 9.0), Align2::LEFT_TOP, truncate(&inst.name, 11), FONT_BODY, if selected { TEXT() } else { MUTED() });
-            let sub = truncate(&inst.status_label(), 13);
-            txt(&p, Pos2::new(item.left() + 16.0, item.bottom() - 9.0), Align2::LEFT_BOTTOM, sub, FONT_SM, MUTED());
+            let sub = truncate(&inst.status_label(), 16);
+            txt(&p, Pos2::new(item.left() + 14.0, item.bottom() - 10.0), Align2::LEFT_BOTTOM, sub, FONT_SM, if selected { MUTED() } else { DIM() });
             kit::status_dot(&p, Pos2::new(item.right() - 16.0, item.center().y), 4.0, &inst.observed, time);
             if resp.clicked() {
                 clicked = Some(inst.id.clone());
@@ -2419,7 +2454,7 @@ impl App {
 
     fn topbar(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 52.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 56.0), Sense::hover());
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
 
@@ -2430,22 +2465,24 @@ impl App {
             .map(|i| i.observed.clone())
             .unwrap_or_default();
         let time = ui.input(|i| i.time);
-        let name_w = text_w(&name, FONT_LG);
-        txt(&p, Pos2::new(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, &name, FONT_LG, TEXT());
-        kit::status_dot(&p, Pos2::new(rect.left() + 12.0 + name_w, rect.center().y), 3.5, &observed, time);
-        txt(&p, Pos2::new(rect.left() + 22.0 + name_w, rect.center().y), Align2::LEFT_CENTER, status, FONT_SM, MUTED());
-
-        let labels: Vec<&str> = TABS.iter().map(|(_, label)| *label).collect();
-        let total = kit::tab_bar_width(&labels);
-        let tabs = Rect::from_min_size(Pos2::new(rect.right() - total - 2.0, rect.center().y - 15.0), Vec2::new(total, 30.0));
+        let tab_items: Vec<(icons::Icon, &str)> = TABS
+            .iter()
+            .map(|(tab, label)| (tab_icon(*tab), *label))
+            .collect();
+        let total = kit::tab_bar_icons_width(&tab_items);
+        let tabs = Rect::from_min_size(
+            Pos2::new(rect.right() - total - 2.0, rect.center().y - 16.0),
+            Vec2::new(total, 32.0),
+        );
         let selected = TABS.iter().position(|(tab, _)| *tab == self.tab).unwrap_or(0);
-        if let Some(i) = kit::tab_bar_at(ui, tabs, "main-tabs", &labels, selected) {
+        if let Some(i) = kit::tab_bar_icons_at(ui, tabs, "main-tabs", &tab_items, selected) {
             self.tab = TABS[i].0;
         }
 
+        let btn_w = 104.0;
         let button = Rect::from_min_size(
-            Pos2::new(tabs.left() - 108.0, rect.center().y - CONTROL_H / 2.0),
-            Vec2::new(98.0, CONTROL_H),
+            Pos2::new(tabs.left() - btn_w - 10.0, rect.center().y - CONTROL_H / 2.0),
+            Vec2::new(btn_w, CONTROL_H),
         );
         let transitioning = matches!(observed.as_str(), "starting" | "stopping");
         let has_instance = self.active_instance().is_some();
@@ -2468,21 +2505,22 @@ impl App {
             kit::BtnKind::Primary
         };
         let run_toggle_id = ui.make_persistent_id("run-toggle");
-        let resp = kit::button_at(
-            ui,
-            run_toggle_id,
-            button,
-            kit::Btn::new(label).kind(kind).enabled(enabled).width(98.0),
-        );
+        let mut toggle_btn = kit::Btn::new(label).kind(kind).enabled(enabled).width(btn_w);
+        if !transitioning && self.busy.is_none() {
+            toggle_btn = toggle_btn.icon(if running { icons::Icon::Stop } else { icons::Icon::Play });
+        }
+        let resp = kit::button_at(ui, run_toggle_id, button, toggle_btn);
         if resp.clicked() && enabled {
             self.toggle_running(&ctx);
         }
 
+        let mut left_limit = button.left() - 10.0;
         if running {
             let restart = Rect::from_min_size(
-                Pos2::new(button.left() - 32.0, button.top()),
+                Pos2::new(button.left() - CONTROL_H - 6.0, button.top()),
                 Vec2::splat(CONTROL_H),
             );
+            left_limit = restart.left() - 10.0;
             let restart_id = ui.make_persistent_id("run-restart");
             if kit::icon_button_at(ui, restart_id, restart, icons::Icon::Restart, "重启网络", enabled)
                 .clicked()
@@ -2499,11 +2537,11 @@ impl App {
                 format!("可更新 v{}", offer.version)
             };
             let chip_w = text_w(&label, FONT_SM) + 22.0;
-            let edge = if running { button.left() - 32.0 } else { button.left() };
             let chip = Rect::from_min_size(
-                Pos2::new(edge - chip_w - 8.0, rect.center().y - 13.0),
+                Pos2::new(left_limit - chip_w, rect.center().y - 13.0),
                 Vec2::new(chip_w, 26.0),
             );
+            left_limit = chip.left() - 10.0;
             let resp = ui.interact(chip, egui::Id::new("update-chip"), Sense::click());
             let hovered = resp.hovered();
             p.rect_filled(
@@ -2511,13 +2549,23 @@ impl App {
                 CornerRadius::same(13),
                 ACCENT().gamma_multiply(if hovered { 0.22 } else { 0.13 }),
             );
-            txt(&p, chip.center(), Align2::CENTER_CENTER, &label, FONT_SM, ACCENT());
+            txt_bold(&p, chip.center(), Align2::CENTER_CENTER, &label, FONT_SM, ACCENT());
             if hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if resp.clicked() {
                 self.update_dialog = true;
             }
+        }
+
+        let avail_name = (left_limit - rect.left() - 16.0).max(60.0);
+        let max_name_chars = ((avail_name / 12.0) as usize).max(6);
+        let short_name = truncate(&name, max_name_chars);
+        let name_w = text_w(&short_name, FONT_LG);
+        txt_bold(&p, Pos2::new(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, &short_name, FONT_LG, TEXT());
+        if rect.left() + 26.0 + name_w + text_w(status, FONT_SM) < left_limit {
+            kit::status_dot(&p, Pos2::new(rect.left() + 14.0 + name_w, rect.center().y), 3.5, &observed, time);
+            txt(&p, Pos2::new(rect.left() + 24.0 + name_w, rect.center().y), Align2::LEFT_CENTER, status, FONT_SM, MUTED());
         }
 
         p.line_segment([Pos2::new(rect.left(), rect.bottom() - 0.5), Pos2::new(rect.right(), rect.bottom() - 0.5)], Stroke::new(1.0, BORDER()));
@@ -2759,10 +2807,26 @@ impl App {
             .map(|i| i.observed.clone())
             .unwrap_or_default();
         let time = ui.input(|i| i.time);
-        let (head, _) = ui.allocate_exact_size(Vec2::new(w, 68.0), Sense::hover());
-        txt(&p, Pos2::new(head.left(), head.top() + 2.0), Align2::LEFT_TOP, &name, FONT_HERO, TEXT());
-        kit::status_dot(&p, Pos2::new(head.left() + 6.0, head.top() + 46.0), 4.0, &observed, time);
+        let status_col = kit::status_color(&observed);
+        let ip_clean = self.display_ip();
         let node_version = self.node.as_ref().map(|n| n.version.clone()).unwrap_or_default();
+        let ctx = ui.ctx().clone();
+
+        // Modern Hero Status Card
+        let (hero, _) = ui.allocate_exact_size(Vec2::new(w, 96.0), Sense::hover());
+        if running || observed == "failed" || matches!(observed.as_str(), "starting" | "stopping") {
+            accent_card(&p, hero, status_col);
+        } else {
+            card(&p, hero);
+        }
+
+        // Left: Status orb + title + live info + mode pills
+        let orb_center = Pos2::new(hero.left() + 34.0, hero.center().y);
+        p.circle_filled(orb_center, 18.0, status_col.gamma_multiply(if is_light() { 0.14 } else { 0.18 }));
+        kit::status_dot(&p, orb_center, 5.5, &observed, time);
+
+        let text_x = hero.left() + 66.0;
+        txt_bold(&p, Pos2::new(text_x, hero.top() + 18.0), Align2::LEFT_TOP, &name, FONT_XL, TEXT());
         let line = if running {
             let extra = if node_version.is_empty() {
                 String::new()
@@ -2771,86 +2835,100 @@ impl App {
             };
             format!("{status} · {} 台设备在线{extra}", self.peers.len())
         } else {
-            status.to_owned()
+            format!("{status} · 启动网络后即可加入 EasyTier 虚拟局域网")
         };
-        txt(&p, Pos2::new(head.left() + 15.0, head.top() + 46.0), Align2::LEFT_CENTER, line, FONT_BASE, MUTED());
+        txt(&p, Pos2::new(text_x, hero.top() + 45.0), Align2::LEFT_TOP, line, FONT_SM, MUTED());
 
-        let ip_clean = self.display_ip();
-        let dhcp_label = if self.config.dhcp {
-            "DHCP 已启用".to_owned()
-        } else {
-            "固定地址".to_owned()
-        };
-        let ip_chip = if running && !ip_clean.is_empty() {
-            format!("虚拟 IPv4 {ip_clean}")
-        } else {
-            "虚拟 IPv4 —".to_owned()
-        };
-        let chips: [(&str, Color32); 3] = [
-            (&dhcp_label, if self.config.dhcp { OK() } else { WARN() }),
-            (&ip_chip, TEXT()),
-            ("TUN 模式", RX()),
-        ];
-        let mut x = head.right() - 2.0;
-        let mut ip_chip_rect: Option<Rect> = None;
-        for (j, (label, fg)) in chips.iter().rev().enumerate() {
-            let cw = text_w(label, FONT_SM) + 16.0;
-            x -= cw;
-            let bg = if *fg == TEXT() { CARD() } else { fg.gamma_multiply(0.14) };
-            if *fg == MUTED() {
-                pill(&p, Pos2::new(x, head.top() + 34.0), 22.0, label, MUTED(), CARD());
-            } else {
-                pill(&p, Pos2::new(x, head.top() + 34.0), 22.0, label, *fg, bg);
-            }
-            if j == 1 {
-                ip_chip_rect = Some(Rect::from_min_size(Pos2::new(x, head.top() + 34.0), Vec2::new(cw, 22.0)));
-            }
-            x -= 8.0;
-        }
-        let ctx = ui.ctx().clone();
-        if let Some(r) = ip_chip_rect {
-            let sense = if ip_clean.is_empty() { Sense::hover() } else { Sense::click() };
-            let resp = ui.interact(r, egui::Id::new("copy-ip-chip"), sense);
-            let resp = resp.on_hover_text(if ip_clean.is_empty() {
+        let dhcp_label = if self.config.dhcp { "DHCP 自动分配" } else { "固定虚拟地址" };
+        let mut px = text_x;
+        px += pill(
+            &p,
+            Pos2::new(px, hero.bottom() - 28.0),
+            20.0,
+            dhcp_label,
+            if self.config.dhcp { OK() } else { WARN() },
+            if self.config.dhcp { OK() } else { WARN() }.gamma_multiply(0.14),
+        ) + 6.0;
+        let _ = pill(&p, Pos2::new(px, hero.bottom() - 28.0), 20.0, "TUN 模式", RX(), RX().gamma_multiply(0.14));
+
+        // Right: Interactive Virtual IPv4 Copy Box
+        let ip_display = if ip_clean.is_empty() { "—".to_owned() } else { ip_clean.clone() };
+        let ip_box_w = (text_w(&ip_display, FONT_LG) + 64.0).max(176.0).min(240.0);
+        let ip_box = Rect::from_min_size(
+            Pos2::new(hero.right() - ip_box_w - 18.0, hero.center().y - 29.0),
+            Vec2::new(ip_box_w, 58.0),
+        );
+        let ip_sense = if ip_clean.is_empty() { Sense::hover() } else { Sense::click() };
+        let ip_resp = ui.interact(ip_box, egui::Id::new("copy-ip-hero"), ip_sense).on_hover_text(
+            if ip_clean.is_empty() {
                 "启动网络后显示虚拟 IP"
             } else {
-                "点击复制虚拟 IP"
-            });
-            if resp.hovered() && !ip_clean.is_empty() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                self.copy_ip(&ctx);
-            }
+                "点击复制本机虚拟 IPv4"
+            },
+        );
+        let ip_hovered = ip_resp.hovered() && !ip_clean.is_empty();
+        if ip_hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        p.rect_filled(
+            ip_box,
+            CornerRadius::same(RADIUS),
+            if ip_hovered { CARD_HI() } else if is_light() { BG() } else { INPUT() },
+        );
+        p.rect_stroke(
+            ip_box,
+            CornerRadius::same(RADIUS),
+            Stroke::new(1.0, if ip_hovered { ACCENT().gamma_multiply(0.75) } else { BORDER() }),
+            StrokeKind::Inside,
+        );
+        txt(&p, Pos2::new(ip_box.left() + 12.0, ip_box.top() + 10.0), Align2::LEFT_TOP, "本机虚拟 IPv4", FONT_XS, DIM());
+        mono(&p, Pos2::new(ip_box.left() + 12.0, ip_box.bottom() - 12.0), Align2::LEFT_BOTTOM, &ip_display, FONT_LG, if ip_clean.is_empty() { DIM() } else { TEXT() });
+        if !ip_clean.is_empty() {
+            let copy_r = Rect::from_center_size(Pos2::new(ip_box.right() - 18.0, ip_box.center().y), Vec2::splat(15.0));
+            icons::draw(&p, icons::Icon::Copy, copy_r, if ip_hovered { ACCENT() } else { MUTED() });
+        }
+        if ip_resp.clicked() && !ip_clean.is_empty() {
+            self.copy_ip(&ctx);
         }
 
-        ui.add_space(6.0);
+        ui.add_space(12.0);
         let gap = GAP;
         let cw = (w - gap * 2.0) / 3.0;
         let (mrow, _) = ui.allocate_exact_size(Vec2::new(w, 88.0), Sense::hover());
-        let cards: [(&str, String, String); 3] = [
+        let cards: [(&str, String, String, icons::Icon, Color32); 3] = [
             (
                 "本机虚拟地址",
                 if ip_clean.is_empty() { "—".to_owned() } else { ip_clean.clone() },
-                "点击复制".to_owned(),
+                if ip_clean.is_empty() { "等待分配".to_owned() } else { "点击复制地址".to_owned() },
+                icons::Icon::Network,
+                ACCENT(),
             ),
             (
                 "组网成员",
                 if running { self.peers.len().to_string() } else { "—".to_owned() },
-                "在线节点".to_owned(),
+                if running { "在线节点".to_owned() } else { "未运行".to_owned() },
+                icons::Icon::Users,
+                OK(),
             ),
             (
                 "路由条目",
                 if running { self.routes.len().to_string() } else { "—".to_owned() },
-                "已知网段".to_owned(),
+                if running { "已知网段".to_owned() } else { "未运行".to_owned() },
+                icons::Icon::Route,
+                RX(),
             ),
         ];
-        for (i, (title, value, sub)) in cards.iter().enumerate() {
+        for (i, (title, value, sub, icon, accent)) in cards.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(mrow.left() + i as f32 * (cw + gap), mrow.top()), Vec2::new(cw, 88.0));
             card(&p, r);
-            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 14.0), Align2::LEFT_TOP, *title, FONT_SM, MUTED());
-            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 40.0), Align2::LEFT_TOP, value, FONT_XL, TEXT());
-            txt(&p, Pos2::new(r.left() + 14.0, r.bottom() - 14.0), Align2::LEFT_BOTTOM, sub, FONT_SM, DIM());
+            // Tinted icon badge at top-right
+            let badge = Rect::from_min_size(Pos2::new(r.right() - 42.0, r.top() + 14.0), Vec2::splat(28.0));
+            p.rect_filled(badge, CornerRadius::same(8), accent.gamma_multiply(if is_light() { 0.12 } else { 0.16 }));
+            icons::draw(&p, *icon, Rect::from_center_size(badge.center(), Vec2::splat(15.0)), *accent);
+
+            txt(&p, Pos2::new(r.left() + 16.0, r.top() + 14.0), Align2::LEFT_TOP, *title, FONT_SM, MUTED());
+            txt_bold(&p, Pos2::new(r.left() + 16.0, r.top() + 36.0), Align2::LEFT_TOP, value, FONT_XL, TEXT());
+            txt(&p, Pos2::new(r.left() + 16.0, r.bottom() - 12.0), Align2::LEFT_BOTTOM, sub, FONT_XS, DIM());
             if i == 0 {
                 let resp = ui.interact(r, egui::Id::new("copy-ip"), Sense::click());
                 let resp = resp.on_hover_text(if ip_clean.is_empty() {
@@ -2868,9 +2946,9 @@ impl App {
             }
         }
 
-        ui.add_space(20.0);
+        ui.add_space(18.0);
         let (shead, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
-        txt(&p, Pos2::new(shead.left(), shead.center().y), Align2::LEFT_CENTER, "组网成员", FONT_LG, TEXT());
+        txt_bold(&p, Pos2::new(shead.left(), shead.center().y), Align2::LEFT_CENTER, "组网成员", FONT_LG, TEXT());
         let n_label = format!("{}", self.visible_peers().len());
         let nx = shead.left() + text_w("组网成员", FONT_LG) + 8.0;
         let nw = text_w(&n_label, FONT_SM) + 12.0;
@@ -2942,13 +3020,24 @@ impl App {
     }
 
     fn peer_table_header(&self, p: &egui::Painter, rect: Rect, scroll_x: f32) {
+        let header_bg = if is_light() { CARD_HI() } else { INPUT().gamma_multiply(0.65) };
+        p.rect_filled(
+            rect,
+            CornerRadius {
+                nw: RADIUS_LG.saturating_sub(1),
+                ne: RADIUS_LG.saturating_sub(1),
+                sw: 0,
+                se: 0,
+            },
+            header_bg,
+        );
         for (col, x, _) in self.peer_col_layout(rect.width(), scroll_x) {
-            txt(
+            txt_bold(
                 p,
                 Pos2::new(rect.left() + x, rect.center().y),
                 Align2::LEFT_CENTER,
                 col.label(),
-                FONT_SM,
+                FONT_XS,
                 MUTED(),
             );
         }
@@ -2984,11 +3073,11 @@ impl App {
                         route_color
                     };
                     let av = Pos2::new(pos + 12.0, cy);
-                    p.circle_filled(av, 13.0, CARD_HI());
+                    p.circle_filled(av, 13.0, accent.gamma_multiply(if is_light() { 0.13 } else { 0.18 }));
                     let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_owned());
-                    txt(p, av, Align2::CENTER_CENTER, &initial, FONT_BASE, accent);
+                    txt_bold(p, av, Align2::CENTER_CENTER, &initial, FONT_BASE, accent);
                     let name_chars = (((cw - 34.0) / 7.5) as usize).max(5);
-                    txt(p, Pos2::new(pos + 32.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, name_chars), FONT_BODY, TEXT());
+                    txt_bold(p, Pos2::new(pos + 32.0, row.top() + 11.0), Align2::LEFT_TOP, truncate(&name, name_chars), FONT_BODY, TEXT());
                     let id_text = if peer.id.is_empty() {
                         peer.version.clone()
                     } else {
@@ -3004,14 +3093,21 @@ impl App {
                 }
                 PeerCol::Proto => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.tunnel.is_empty() { "—" } else { &peer.tunnel }, max_chars), FONT_SM, MUTED()),
                 PeerCol::Latency => {
-                    let latency = if peer.cost == "local" || peer.cost == "0" {
-                        "0 ms".to_owned()
+                    let is_local = peer.cost == "local" || peer.cost == "0";
+                    let (latency, has_val) = if is_local {
+                        ("0 ms".to_owned(), true)
                     } else if peer.latency > 0.0 {
-                        format!("{:.0} ms", peer.latency)
+                        (format!("{:.0} ms", peer.latency), true)
                     } else {
-                        "—".to_owned()
+                        ("—".to_owned(), false)
                     };
-                    txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, latency, FONT_BASE, lat_color(peer.latency as u32));
+                    let lcol = if has_val { lat_color(peer.latency as u32) } else { DIM() };
+                    if has_val {
+                        p.circle_filled(Pos2::new(pos + 3.5, cy), 3.0, lcol);
+                        mono(p, Pos2::new(pos + 11.0, cy), Align2::LEFT_CENTER, latency, FONT_SM, lcol);
+                    } else {
+                        mono(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, latency, FONT_SM, lcol);
+                    }
                 }
                 PeerCol::Loss => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, format!("{:.1}%", peer.loss), FONT_SM, if peer.loss > 1.0 { WARN() } else { MUTED() }),
                 PeerCol::Tx => txt(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, format!("↑ {}", service::format_bytes(peer.tx)), FONT_SM, MUTED()),
@@ -3048,18 +3144,20 @@ impl App {
         let w = ui.available_width();
         let region_h = (ui.available_height() - 6.0).max(140.0);
         let (region, _) = ui.allocate_exact_size(Vec2::new(w, region_h), Sense::hover());
-        let header = Rect::from_min_size(region.min, Vec2::new(w, 26.0));
-        let usable = (w - 28.0).max(40.0);
+        card(ui.painter(), region);
+        let inner = region.shrink(1.0);
+        let header = Rect::from_min_size(inner.min, Vec2::new(inner.width(), 30.0));
+        let usable = (inner.width() - 28.0).max(40.0);
         let min_total: f32 = self.peer_cols.iter().map(|c| c.min_width()).sum();
         let need_bar = min_total > usable + 0.5;
         let bar_h = if need_bar { 14.0 } else { 0.0 };
         let bar = Rect::from_min_max(
-            Pos2::new(region.left(), region.bottom() - bar_h),
-            Pos2::new(region.right(), region.bottom()),
+            Pos2::new(inner.left(), inner.bottom() - bar_h),
+            Pos2::new(inner.right(), inner.bottom()),
         );
         let list = Rect::from_min_max(
-            Pos2::new(region.left(), header.bottom()),
-            Pos2::new(region.right(), bar.top()),
+            Pos2::new(inner.left(), header.bottom()),
+            Pos2::new(inner.right(), bar.top()),
         );
 
         // Shift+wheel and trackpad horizontal swipes slide the row sideways;
@@ -3122,7 +3220,7 @@ impl App {
             let peer = &peers[i];
             let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::click());
             if resp.hovered() {
-                p.rect_filled(row, CornerRadius::same(8), CARD());
+                p.rect_filled(row, CornerRadius::ZERO, HOVER_WEAK().gamma_multiply(0.55));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             self.peer_cells(&p, row, peer, scroll_x);
@@ -3810,9 +3908,9 @@ impl App {
         let p = ui.painter().clone();
         let running = self.active_running();
 
-        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 340.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 348.0), Sense::hover());
         card(&p, r);
-        txt(&p, Pos2::new(r.left() + 18.0, r.top() + 16.0), Align2::LEFT_TOP, "实时网络流量", FONT_LG, TEXT());
+        txt_bold(&p, Pos2::new(r.left() + 20.0, r.top() + 16.0), Align2::LEFT_TOP, "实时网络流量", FONT_LG, TEXT());
 
         let (last_rx, last_tx) = *self.history.back().unwrap_or(&(0.0, 0.0));
         let peak = self.history.iter().map(|(a, b)| a.max(*b)).fold(0.0f32, f32::max);
@@ -3822,23 +3920,23 @@ impl App {
             (format!("↑ {}", service::format_speed(last_tx)), TX()),
             (format!("峰值 {}", service::format_speed(peak)), WARN()),
         ];
-        let mut x = r.right() - 18.0;
+        let mut x = r.right() - 20.0;
         for (label, col) in legend.iter().rev() {
-            let lw = text_w(label, FONT_SM) + 22.0;
+            let lw = text_w(label, FONT_SM) + 24.0;
             x -= lw;
-            p.rect_filled(Rect::from_min_size(Pos2::new(x, r.top() + 16.0), Vec2::new(lw, 20.0)), CornerRadius::same(10), col.gamma_multiply(0.14));
+            p.rect_filled(Rect::from_min_size(Pos2::new(x, r.top() + 15.0), Vec2::new(lw, 22.0)), CornerRadius::same(11), col.gamma_multiply(0.14));
             p.circle_filled(Pos2::new(x + 10.0, r.top() + 26.0), 3.0, *col);
-            txt(&p, Pos2::new(x + 18.0, r.top() + 26.0), Align2::LEFT_CENTER, label, FONT_SM, *col);
+            txt_bold(&p, Pos2::new(x + 18.0, r.top() + 26.0), Align2::LEFT_CENTER, label, FONT_SM, *col);
             x -= 6.0;
         }
 
-        let plot = Rect::from_min_max(Pos2::new(r.left() + 78.0, r.top() + 58.0), Pos2::new(r.right() - 18.0, r.bottom() - 40.0));
+        let plot = Rect::from_min_max(Pos2::new(r.left() + 78.0, r.top() + 58.0), Pos2::new(r.right() - 20.0, r.bottom() - 40.0));
         let max = nice_speed_max(peak);
         for i in 0..=4 {
             let frac = i as f32 / 4.0;
             let y = plot.bottom() - plot.height() * frac;
             p.hline(plot.x_range(), y, Stroke::new(1.0, line_soft()));
-            txt(&p, Pos2::new(plot.left() - 8.0, y), Align2::RIGHT_CENTER, service::format_speed(max * frac), FONT_XS, MUTED());
+            mono(&p, Pos2::new(plot.left() - 8.0, y), Align2::RIGHT_CENTER, service::format_speed(max * frac), FONT_XS, MUTED());
         }
 
         if !running {
@@ -3860,16 +3958,66 @@ impl App {
                 fill_under(&p, &rx_curve, plot.bottom(), RX());
                 fill_under(&p, &tx_curve, plot.bottom(), TX());
                 for seg in rx_curve.windows(2) {
-                    p.line_segment([seg[0], seg[1]], Stroke::new(1.8, RX()));
+                    p.line_segment([seg[0], seg[1]], Stroke::new(2.0, RX()));
                 }
                 for seg in tx_curve.windows(2) {
-                    p.line_segment([seg[0], seg[1]], Stroke::new(1.4, TX().gamma_multiply(0.9)));
+                    p.line_segment([seg[0], seg[1]], Stroke::new(1.6, TX().gamma_multiply(0.92)));
                 }
                 if let Some(last) = rx_pts.last() {
+                    p.circle_filled(*last, 6.0, RX().gamma_multiply(0.24));
                     p.circle_filled(*last, 3.5, RX());
                 }
                 if let Some(last) = tx_pts.last() {
+                    p.circle_filled(*last, 5.5, TX().gamma_multiply(0.24));
                     p.circle_filled(*last, 3.0, TX());
+                }
+
+                // Interactive hover crosshair & floating tooltip
+                if let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos()) {
+                    if plot.contains(hover_pos) {
+                        let idx = (((hover_pos.x - plot.left()) / step).round() as isize)
+                            .clamp(0, (n - 1) as isize) as usize;
+                        if let Some((hrx, htx)) = self.history.get(idx) {
+                            let hx = rx_pts[idx].x;
+                            p.vline(hx, plot.y_range(), Stroke::new(1.0, ACCENT().gamma_multiply(0.45)));
+                            p.circle_filled(rx_pts[idx], 5.5, RX().gamma_multiply(0.28));
+                            p.circle_filled(rx_pts[idx], 3.2, RX());
+                            p.circle_filled(tx_pts[idx], 5.0, TX().gamma_multiply(0.28));
+                            p.circle_filled(tx_pts[idx], 3.0, TX());
+
+                            let secs_ago = n.saturating_sub(1 + idx);
+                            let time_lbl = if secs_ago == 0 {
+                                "现在".to_owned()
+                            } else {
+                                format!("{secs_ago} 秒前")
+                            };
+                            let rx_lbl = format!("↓ {}", service::format_speed(*hrx));
+                            let tx_lbl = format!("↑ {}", service::format_speed(*htx));
+                            let tip_w = text_w(&rx_lbl, FONT_SM)
+                                .max(text_w(&tx_lbl, FONT_SM))
+                                .max(text_w(&time_lbl, FONT_XS))
+                                + 28.0;
+                            let tip_h = 58.0;
+                            let tip_x = if hx + 12.0 + tip_w <= plot.right() {
+                                hx + 12.0
+                            } else {
+                                (hx - 12.0 - tip_w).max(plot.left())
+                            };
+                            let tip_y = (hover_pos.y - tip_h * 0.5)
+                                .clamp(plot.top() + 4.0, plot.bottom() - tip_h - 4.0);
+                            let tip_r = Rect::from_min_size(Pos2::new(tip_x, tip_y), Vec2::new(tip_w, tip_h));
+                            p.rect_filled(
+                                tip_r.translate(Vec2::new(0.0, 2.0)),
+                                CornerRadius::same(RADIUS),
+                                Color32::from_black_alpha(if is_light() { 20 } else { 52 }),
+                            );
+                            p.rect_filled(tip_r, CornerRadius::same(RADIUS), CARD_HI());
+                            p.rect_stroke(tip_r, CornerRadius::same(RADIUS), Stroke::new(1.0, HOVER_STROKE()), StrokeKind::Inside);
+                            txt(&p, Pos2::new(tip_r.left() + 10.0, tip_r.top() + 7.0), Align2::LEFT_TOP, time_lbl, FONT_XS, DIM());
+                            txt_bold(&p, Pos2::new(tip_r.left() + 10.0, tip_r.top() + 23.0), Align2::LEFT_TOP, rx_lbl, FONT_SM, RX());
+                            txt_bold(&p, Pos2::new(tip_r.left() + 10.0, tip_r.top() + 39.0), Align2::LEFT_TOP, tx_lbl, FONT_SM, TX());
+                        }
+                    }
                 }
             }
         }
@@ -3880,7 +4028,7 @@ impl App {
         ui.add_space(12.0);
         let gap = GAP;
         let cw = (w - gap * 3.0) / 4.0;
-        let (srow, _) = ui.allocate_exact_size(Vec2::new(w, 80.0), Sense::hover());
+        let (srow, _) = ui.allocate_exact_size(Vec2::new(w, 84.0), Sense::hover());
         let stats: [(&str, String, Color32); 4] = [
             ("当前下行", service::format_speed(last_rx), RX()),
             ("当前上行", service::format_speed(last_tx), TX()),
@@ -3892,10 +4040,15 @@ impl App {
             ),
         ];
         for (i, (title, value, col)) in stats.iter().enumerate() {
-            let r = Rect::from_min_size(Pos2::new(srow.left() + i as f32 * (cw + gap), srow.top()), Vec2::new(cw, 80.0));
+            let r = Rect::from_min_size(Pos2::new(srow.left() + i as f32 * (cw + gap), srow.top()), Vec2::new(cw, 84.0));
             card(&p, r);
-            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 14.0), Align2::LEFT_TOP, *title, FONT_SM, MUTED());
-            txt(&p, Pos2::new(r.left() + 14.0, r.top() + 38.0), Align2::LEFT_TOP, value, FONT_XL, *col);
+            p.rect_filled(
+                Rect::from_min_size(Pos2::new(r.left() + 1.0, r.top() + 16.0), Vec2::new(3.0, r.height() - 32.0)),
+                CornerRadius::same(2),
+                if *col == TEXT() { ACCENT() } else { *col },
+            );
+            txt(&p, Pos2::new(r.left() + 16.0, r.top() + 15.0), Align2::LEFT_TOP, *title, FONT_SM, MUTED());
+            txt_bold(&p, Pos2::new(r.left() + 16.0, r.top() + 40.0), Align2::LEFT_TOP, value, FONT_XL, *col);
         }
         txt(
             &p,
@@ -4870,10 +5023,10 @@ fn section_title(ui: &mut egui::Ui, title: &str) {
         Pos2::new(rect.left() + GAP, cy),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(FONT_BODY),
+        bold_font(FONT_BODY),
         TEXT(),
     );
-    let galley = p.layout_no_wrap(title.to_owned(), FontId::proportional(FONT_BODY), TEXT());
+    let galley = p.layout_no_wrap(title.to_owned(), bold_font(FONT_BODY), TEXT());
     let line_x = rect.left() + GAP + galley.size().x + 10.0;
     if line_x < rect.right() - 4.0 {
         p.line_segment(
@@ -5115,8 +5268,8 @@ fn smooth_curve(pts: &[Pos2], subdiv: usize) -> Vec<Pos2> {
 }
 
 fn fill_under(p: &egui::Painter, curve: &[Pos2], bottom: f32, color: Color32) {
-    let top = color.gamma_multiply(0.22);
-    let fade = color.gamma_multiply(0.03);
+    let top = color.gamma_multiply(if is_light() { 0.24 } else { 0.28 });
+    let fade = Color32::TRANSPARENT;
     let mut mesh = egui::Mesh::default();
     for seg in curve.windows(2) {
         let (a, b) = (seg[0], seg[1]);
@@ -5176,6 +5329,7 @@ impl eframe::App for App {
                     self.confirm_close = true;
                 } else {
                     self.quitting = true;
+                    self.gate.ack_quit();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -5203,7 +5357,7 @@ impl eframe::App for App {
         };
 
         let screen = ui.max_rect();
-        let sw = 184.0;
+        let sw = 208.0;
         {
             let bg = ui.painter();
             bg.rect_filled(screen, CornerRadius::ZERO, BG());
@@ -5277,14 +5431,21 @@ impl eframe::App for App {
                     egui::Order::Foreground,
                     egui::Id::new("toast"),
                 ));
-                let text_w = text_w(&message, FONT_BASE) + 32.0;
+                let text_w = text_w(&message, FONT_BASE) + 42.0;
                 let rect = Rect::from_center_size(
                     Pos2::new(screen.center().x, screen.bottom() - 34.0),
-                    Vec2::new(text_w.min(screen.width() - 40.0), 34.0),
+                    Vec2::new(text_w.min(screen.width() - 40.0), 36.0),
                 );
-                p.rect_filled(rect, CornerRadius::same(8), CARD_HI());
-                p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, if ok { OK().gamma_multiply(0.6) } else { ERR().gamma_multiply(0.7) }), StrokeKind::Inside);
-                txt(&p, rect.center(), Align2::CENTER_CENTER, truncate(&message, 60), FONT_BASE, if ok { TEXT() } else { ERR() });
+                let tone = if ok { OK() } else { ERR() };
+                p.rect_filled(
+                    rect.translate(Vec2::new(0.0, 3.0)),
+                    CornerRadius::same(18),
+                    Color32::from_black_alpha(if is_light() { 22 } else { 64 }),
+                );
+                p.rect_filled(rect, CornerRadius::same(18), CARD_HI());
+                p.rect_stroke(rect, CornerRadius::same(18), Stroke::new(1.0, tone.gamma_multiply(0.55)), StrokeKind::Inside);
+                p.circle_filled(Pos2::new(rect.left() + 16.0, rect.center().y), 3.5, tone);
+                txt(&p, Pos2::new(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, truncate(&message, 60), FONT_BASE, if ok { TEXT() } else { ERR() });
             }
         }
 
@@ -5312,6 +5473,8 @@ impl eframe::App for App {
             if exit {
                 self.confirm_close = false;
                 self.quitting = true;
+                #[cfg(windows)]
+                self.gate.ack_quit();
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             } else if cancel || !keep_open {
                 self.confirm_close = false;

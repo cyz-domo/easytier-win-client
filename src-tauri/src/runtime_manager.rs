@@ -184,6 +184,21 @@ pub fn console_log_level_args(level: Option<&str>) -> Vec<String> {
     }
 }
 
+pub fn is_valid_instance_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn staged_config_path(id: &str) -> Result<std::path::PathBuf, String> {
+    if !is_valid_instance_id(id) {
+        return Err("invalid_instance_id".into());
+    }
+    Ok(std::env::temp_dir().join(format!("easytier-{id}.toml")))
+}
+
 impl RuntimeManager {
     pub fn new(core_path: impl Into<std::path::PathBuf>) -> Self {
         Self {
@@ -280,7 +295,7 @@ impl RuntimeManager {
         if !self.core_path.exists() {
             return Err("core_not_found".into());
         }
-        let path = std::env::temp_dir().join(format!("easytier-{}.toml", cfg.id));
+        let path = staged_config_path(&cfg.id)?;
         fs::write(&path, &cfg.config_toml).map_err(|e| e.to_string())?;
         let mut command = Command::new(&self.core_path);
         command
@@ -339,7 +354,9 @@ impl RuntimeManager {
         }
         // The staged config is rewritten on every start; dropping it here
         // keeps the temp dir from accumulating one file per stopped instance.
-        let _ = fs::remove_file(std::env::temp_dir().join(format!("easytier-{}.toml", cfg.id)));
+        if let Ok(path) = staged_config_path(&cfg.id) {
+            let _ = fs::remove_file(path);
+        }
         Ok(self.snapshot(cfg))
     }
     pub fn stop_all(&mut self) {
@@ -352,7 +369,9 @@ impl RuntimeManager {
                     std::time::Duration::from_secs(3),
                 );
             }
-            let _ = fs::remove_file(std::env::temp_dir().join(format!("easytier-{id}.toml")));
+            if let Ok(path) = staged_config_path(&id) {
+                let _ = fs::remove_file(path);
+            }
         }
         for pid in self.adopted.values().copied().collect::<Vec<_>>() {
             terminate_pid(pid);
