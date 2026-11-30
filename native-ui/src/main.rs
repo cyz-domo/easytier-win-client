@@ -1227,7 +1227,11 @@ impl App {
                 a.time == b.time && a.level == b.level && a.lines.first() == b.lines.first()
             };
             let last = self.logs.last().expect("logs is not empty");
-            if let Some(pos) = incoming.iter().rposition(|entry| same_head(last, entry)) {
+            if let Some(pos) = incoming.iter().rposition(|entry| entry == last) {
+                self.logs.extend_from_slice(&incoming[pos + 1..]);
+            } else if let Some(pos) = incoming.iter().rposition(|entry| same_head(last, entry)) {
+                // The buffered copy was captured while the record was still
+                // being written; keep the fresher, longer one.
                 self.logs.pop();
                 self.logs.extend_from_slice(&incoming[pos..]);
             } else {
