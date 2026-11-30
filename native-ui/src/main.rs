@@ -2726,6 +2726,9 @@ impl App {
             }
             self.peer_cells(&p, row, peer, scroll_x);
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
+            if resp.clicked() {
+                self.selected_peer = Some(i);
+            }
             if !peer.hostname.is_empty()
                 && (peer.hostname.chars().count() > 16
                     || peer.tunnel.chars().count() > 9
@@ -2740,9 +2743,6 @@ impl App {
                     peer.version,
                     if peer.nat_type.is_empty() { "—" } else { &peer.nat_type },
                 ));
-            }
-            if resp.clicked() {
-                self.selected_peer = Some(i);
             }
         }
 
