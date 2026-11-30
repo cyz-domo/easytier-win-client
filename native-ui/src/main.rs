@@ -3093,13 +3093,7 @@ impl App {
                     let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_owned());
                     txt_bold(p, av, Align2::CENTER_CENTER, &initial, FONT_BASE, accent);
                     let name_chars = (((cw - 34.0) / 7.5) as usize).max(5);
-                    txt_bold(p, Pos2::new(pos + 32.0, row.top() + 9.0), Align2::LEFT_TOP, truncate(&name, name_chars), FONT_BODY, TEXT());
-                    let id_text = if peer.id.is_empty() {
-                        peer.version.clone()
-                    } else {
-                        format!("et-{}", truncate(&peer.id, 8))
-                    };
-                    mono(p, Pos2::new(pos + 32.0, row.bottom() - 9.0), Align2::LEFT_BOTTOM, id_text, FONT_XS, DIM());
+                    txt_bold(p, Pos2::new(pos + 32.0, cy), Align2::LEFT_CENTER, truncate(&name, name_chars), FONT_BODY, TEXT());
                 }
                 PeerCol::Ipv4 => mono(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.ip.is_empty() { "—" } else { &peer.ip }, max_chars), FONT_BASE, MUTED()),
                 PeerCol::Cidr => mono(p, Pos2::new(pos, cy), Align2::LEFT_CENTER, truncate(if peer.cidr.is_empty() { "—" } else { &peer.cidr }, max_chars), FONT_SM, DIM()),
@@ -3234,7 +3228,7 @@ impl App {
         let peers = self.peers.clone();
         for i in idxs {
             let peer = &peers[i];
-            let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::click());
+            let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::click());
             if resp.hovered() {
                 p.rect_filled(row, CornerRadius::ZERO, HOVER_WEAK().gamma_multiply(0.55));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
