@@ -10,9 +10,12 @@ const MUTEX_UI: &str = r"Local\EasyTierNativeUi";
 const MUTEX_TRAY: &str = r"Local\EasyTierNativeTray";
 const EVENT_SHOW: &str = r"Local\EasyTierNativeUiShow";
 const EVENT_QUIT: &str = r"Local\EasyTierNativeUiQuit";
+const EVENT_QUIT_ACK: &str = r"Local\EasyTierNativeUiQuitAck";
+const EVENT_TRAY_EXIT: &str = r"Local\EasyTierNativeTrayExit";
 
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
+const SYNCHRONIZE: u32 = 0x0010_0000;
 const WAIT_OBJECT_0: u32 = 0;
 const PM_REMOVE: u32 = 0x0001;
 
@@ -64,6 +67,7 @@ pub struct UiGate {
     _mutex: *mut c_void,
     show: *mut c_void,
     quit: *mut c_void,
+    quit_ack: *mut c_void,
 }
 
 impl UiGate {
@@ -73,6 +77,16 @@ impl UiGate {
 
     pub fn take_quit(&self) -> bool {
         self.signalled(self.quit)
+    }
+
+    /// Tells the tray helper that the UI really is about to exit (a quit
+    /// request can still be cancelled by the unsaved-config prompt).
+    pub fn ack_quit(&self) {
+        if !self.quit_ack.is_null() {
+            unsafe {
+                SetEvent(self.quit_ack);
+            }
+        }
     }
 
     fn signalled(&self, handle: *mut c_void) -> bool {
@@ -102,11 +116,43 @@ pub fn claim_ui() -> Option<UiGate> {
     let quit = unsafe {
         CreateEventW(std::ptr::null(), 0, 0, wide(EVENT_QUIT).as_ptr())
     };
+    let quit_ack = unsafe {
+        CreateEventW(std::ptr::null(), 0, 0, wide(EVENT_QUIT_ACK).as_ptr())
+    };
     Some(UiGate {
         _mutex: mutex,
         show,
         quit,
+        quit_ack,
     })
+}
+
+/// The auto-reset quit event wakes exactly one waiter, so the apply-update
+/// helper signals the tray through this separate event as well.
+pub fn signal_tray_exit() -> bool {
+    signal(EVENT_TRAY_EXIT)
+}
+
+pub fn tray_exit_requested() -> bool {
+    wait_event(EVENT_TRAY_EXIT, 0)
+}
+
+/// The UI sets this right before it actually closes; a cancelled quit leaves
+/// it unset so the tray helper keeps the service running.
+pub fn wait_quit_ack(millis: u32) -> bool {
+    wait_event(EVENT_QUIT_ACK, millis)
+}
+
+fn wait_event(name: &str, millis: u32) -> bool {
+    let handle = unsafe { OpenEventW(SYNCHRONIZE, 0, wide(name).as_ptr()) };
+    if handle.is_null() {
+        return false;
+    }
+    let hit = unsafe { WaitForSingleObject(handle, millis) == WAIT_OBJECT_0 };
+    unsafe {
+        CloseHandle(handle);
+    }
+    hit
 }
 
 pub fn signal_show() -> bool {
@@ -139,6 +185,9 @@ pub fn claim_tray() -> bool {
         }
         return false;
     }
+    // The tray-exit event must exist for the whole helper lifetime; the handle
+    // is intentionally leaked so the last process teardown destroys it.
+    let _ = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(EVENT_TRAY_EXIT).as_ptr()) };
     let _ = mutex;
     true
 }

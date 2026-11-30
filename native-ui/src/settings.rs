@@ -87,7 +87,7 @@ pub fn check_releases(proxy: &str) -> Result<ReleaseInfo, String> {
     Ok(info)
 }
 
-fn build_url(proxy: &str, raw: &str) -> String {
+pub(crate) fn build_url(proxy: &str, raw: &str) -> String {
     let proxy = proxy.trim().trim_end_matches('/');
     if proxy.is_empty() || proxy == "direct" || proxy.starts_with("local:") {
         raw.to_owned()
@@ -96,7 +96,7 @@ fn build_url(proxy: &str, raw: &str) -> String {
     }
 }
 
-fn build_agent(proxy: &str) -> Result<ureq::Agent, String> {
+pub(crate) fn build_agent(proxy: &str) -> Result<ureq::Agent, String> {
     let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_secs(20));
     if let Some(addr) = proxy.trim().strip_prefix("local:") {
         let addr = addr.trim();
@@ -183,9 +183,13 @@ fn probe(addr: &str) -> bool {
     if stream.write_all(PROBE_REQUEST).is_err() {
         return false;
     }
-    let mut buf = [0u8; 16];
+    // A plain HTTP server answers CONNECT with 4xx; only a proxy tunnel
+    // replies 200, so the status line must contain it.
+    let mut buf = [0u8; 24];
     match stream.read(&mut buf) {
-        Ok(n) if n >= 12 => buf.starts_with(b"HTTP/1."),
+        Ok(n) if n >= 13 => {
+            buf[..n].starts_with(b"HTTP/1.") && buf[..n].windows(4).any(|w| w == b" 200")
+        }
         _ => false,
     }
 }
@@ -288,6 +292,20 @@ pub fn write_active_id(id: &str) {
     write_setting("active_id", serde_json::Value::String(id.to_owned()));
 }
 
+/// Version the user chose to skip; auto checks stay quiet for it while a
+/// manual check still reports it.
+pub fn read_skip_version() -> Option<String> {
+    load_ui_settings()
+        .get("skip_version")
+        .and_then(serde_json::Value::as_str)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+pub fn write_skip_version(version: &str) {
+    write_setting("skip_version", serde_json::Value::String(version.to_owned()));
+}
+
 fn write_setting(key: &str, value: serde_json::Value) {
     let mut settings = load_ui_settings();
     if let Some(obj) = settings.as_object_mut() {
@@ -298,6 +316,14 @@ fn write_setting(key: &str, value: serde_json::Value) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(bytes) = serde_json::to_vec_pretty(&settings) {
+        // The tray helper writes the same file from another process; a plain
+        // truncate could leave a half-written file that resets every setting,
+        // so publish atomically via a sibling temp file.
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            return;
+        }
+        let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::write(path, bytes);
     }
 }

@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       release_tag:
-        description: Tag to publish as a GitHub Release (empty = build artifacts only)
+        description: Tag to publish as a GitHub Release; use native-vX.Y.Z so the in-app updater sees it (empty = artifacts only)
         default: ''
         required: false
         type: string
@@ -90,6 +90,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-artifacts | Out-Null
+          # Single-file updater payload consumed by the in-app updater.
+          Copy-Item "native-ui/target/${{ matrix.target }}/release/easytier-native-ui.exe" "dist-artifacts/easytier-native-ui-${{ matrix.arch }}.exe" -Force
           $bundle = 'easytier-native-ui_${{ matrix.arch }}_portable'
           New-Item -ItemType Directory -Force -Path "$bundle/core" | Out-Null
           Copy-Item "native-ui/target/${{ matrix.target }}/release/easytier-native-ui.exe" "$bundle/easytier-native-ui.exe"
@@ -137,6 +139,30 @@ jobs:
         with:
           path: artifacts
 
+      - name: Generate update manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ inputs.app_version }}"
+          tag="${{ inputs.release_tag }}"
+          base="https://github.com/${{ github.repository }}/releases/download/${tag}"
+          manifest="artifacts/latest-native.json"
+          {
+            printf '{\n  "version": "%s",\n  "tag": "%s",\n  "notes": "",\n  "assets": {\n' "$version" "$tag"
+            first=1
+            for arch in x64 arm64; do
+              f="artifacts/easytier-native-ui-package-${arch}/easytier-native-ui-${arch}.exe"
+              [ -f "$f" ] || continue
+              sha=$(sha256sum "$f" | cut -d' ' -f1)
+              size=$(stat -c%s "$f")
+              if [ "$first" -eq 0 ]; then printf ',\n'; fi
+              first=0
+              printf '    "%s": {"file": "easytier-native-ui-%s.exe", "url": "%s/easytier-native-ui-%s.exe", "sha256": "%s", "size": %s}' "$arch" "$arch" "$base" "$arch" "$sha" "$size"
+            done
+            printf '\n  }\n}\n'
+          } > "$manifest"
+          cat "$manifest"
+
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag }}
@@ -144,5 +170,6 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
+            artifacts/latest-native.json
             artifacts/easytier-native-ui-package-x64/**
             artifacts/easytier-native-ui-package-arm64/**

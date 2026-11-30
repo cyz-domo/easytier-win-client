@@ -540,14 +540,21 @@ fn apply_action(
             });
             match pipe_request("update_kernel", &payload) {
                 Ok(data) => {
-                    let mut progress = parse_kernel(&data);
+                    let progress = parse_kernel(&data);
                     if progress.task_id.is_empty() {
-                        progress.task_id = text_field(&data, "task_id");
+                        // Polling with an empty id would burn through the
+                        // miss counter, so fail the update up front instead.
+                        let _ = event_tx.send(Event::Action(ActionResult {
+                            label: "内核更新".to_owned(),
+                            ok: false,
+                            message: "后台服务未返回更新任务 ID".to_owned(),
+                        }));
+                    } else {
+                        st.kernel_task = Some(progress.task_id.clone());
+                        st.kernel_misses = 0;
+                        st.last_kernel = None;
+                        let _ = event_tx.send(Event::Kernel(progress));
                     }
-                    st.kernel_task = Some(progress.task_id.clone());
-                    st.kernel_misses = 0;
-                    st.last_kernel = None;
-                    let _ = event_tx.send(Event::Kernel(progress));
                 }
                 Err(e) => {
                     let _ = event_tx.send(Event::Action(ActionResult {
@@ -706,7 +713,14 @@ fn parse_kernel(value: &Value) -> KernelProgress {
         message = nested_text("message");
     }
     KernelProgress {
-        task_id: text_field(value, "task_id"),
+        task_id: {
+            let top = text_field(value, "task_id");
+            if top.is_empty() {
+                nested_text("task_id")
+            } else {
+                top
+            }
+        },
         status,
         phase,
         percent,

@@ -17,6 +17,7 @@ mod public_nodes;
 mod service;
 mod settings;
 mod theme;
+mod updater;
 use theme::*;
 
 const VERSION: &str = concat!("v", env!("EASYTIER_APP_VERSION"));
@@ -65,6 +66,20 @@ const TABS: [(Tab, &str); 7] = [
     (Tab::Logs, "日志"),
     (Tab::Settings, "设置"),
 ];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UpdatePhase {
+    Idle,
+    Checking,
+    Downloading,
+    Ready,
+}
+
+enum UpdateMsg {
+    Checked(Result<Option<updater::Offer>, String>),
+    Progress(u64, u64),
+    Downloaded(Result<std::path::PathBuf, String>),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LogFilter {
@@ -804,6 +819,16 @@ struct App {
     toml_extra: toml_edit::DocumentMut,
     quitting: bool,
     confirm_close: bool,
+    update_offer: Option<updater::Offer>,
+    update_phase: UpdatePhase,
+    update_progress: (u64, u64),
+    update_file: Option<std::path::PathBuf>,
+    update_error: Option<String>,
+    update_dialog: bool,
+    update_manual: bool,
+    update_skipped: Option<String>,
+    next_update_check: Instant,
+    update_rx: Option<Receiver<UpdateMsg>>,
     actions: Sender<service::Action>,
     events: Receiver<service::Event>,
     #[cfg(windows)]
@@ -930,6 +955,16 @@ impl App {
             toml_extra: empty_toml_extra(),
             quitting: false,
             confirm_close: false,
+            update_offer: None,
+            update_phase: UpdatePhase::Idle,
+            update_progress: (0, 0),
+            update_file: None,
+            update_error: None,
+            update_dialog: false,
+            update_manual: false,
+            update_skipped: settings::read_skip_version(),
+            next_update_check: Instant::now() + Duration::from_secs(5),
+            update_rx: None,
             actions,
             events,
             #[cfg(windows)]
@@ -1862,6 +1897,143 @@ impl App {
                 }
             }
         }
+
+        if self.update_dialog {
+            if let Some(offer) = self.update_offer.clone() {
+                let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                let mut later = false;
+                let mut skip = false;
+                let mut primary = false;
+                let ready = self.update_phase == UpdatePhase::Ready;
+                let downloading = self.update_phase == UpdatePhase::Downloading;
+                modal_scrim(ctx, "scrim-app-update");
+                egui::Window::new("##app-update-dialog")
+                    .title_bar(false)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .order(egui::Order::Foreground)
+                    .frame(glass_window_frame())
+                    .show(ctx, |ui| {
+                        ui.set_width(460.0);
+                        modal_header(
+                            ui,
+                            "发现客户端新版本",
+                            &format!(
+                                "当前 {VERSION} · 最新 v{} · 仅替换客户端程序",
+                                offer.version
+                            ),
+                            &mut close,
+                        );
+                        if !offer.notes.trim().is_empty() {
+                            glass_section(ui, "更新内容", |ui| {
+                                ui.label(
+                                    RichText::new(offer.notes.trim())
+                                        .size(FONT_SM)
+                                        .color(MUTED()),
+                                );
+                            });
+                        }
+                        if downloading {
+                            let (done, total) = self.update_progress;
+                            let fraction = if total > 0 {
+                                (done as f32 / total as f32).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            ui.add(
+                                egui::ProgressBar::new(fraction)
+                                    .desired_width(ui.available_width())
+                                    .text(format!(
+                                        "{} / {}",
+                                        service::format_bytes(done as f64),
+                                        service::format_bytes(total as f64)
+                                    )),
+                            );
+                        } else if ready {
+                            ui.label(
+                                RichText::new("更新包已下载并通过 SHA-256 校验，重启客户端即可完成安装。")
+                                    .size(FONT_SM)
+                                    .color(OK()),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("下载后需要管理员授权才能替换安装目录中的程序；正在运行的网络不会中断。")
+                                    .size(FONT_SM)
+                                    .color(MUTED()),
+                            );
+                        }
+                        if let Some(err) = &self.update_error {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(truncate(err, 96)).size(FONT_SM).color(WARN()));
+                        }
+                        if self.config_dirty && !downloading {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("当前配置有未保存的修改，请先保存后再安装更新。")
+                                    .size(FONT_XS)
+                                    .color(WARN()),
+                            );
+                        }
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if kit::button(ui, kit::Btn::new("稍后").width(72.0).height(30.0))
+                                .clicked()
+                            {
+                                later = true;
+                            }
+                            if !ready
+                                && kit::button(
+                                    ui,
+                                    kit::Btn::new("跳过此版本")
+                                        .kind(kit::BtnKind::Ghost)
+                                        .height(30.0),
+                                )
+                                .clicked()
+                            {
+                                skip = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let label = if ready {
+                                        "重启并完成更新"
+                                    } else if downloading {
+                                        "下载中…"
+                                    } else {
+                                        "立即更新"
+                                    };
+                                    if kit::button(
+                                        ui,
+                                        kit::Btn::new(label)
+                                            .kind(kit::BtnKind::Primary)
+                                            .width(132.0)
+                                            .height(30.0)
+                                            .enabled(!downloading),
+                                    )
+                                    .clicked()
+                                    {
+                                        primary = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+                if skip {
+                    self.skip_update(ctx);
+                } else if later || close {
+                    self.update_dialog = false;
+                } else if primary {
+                    if ready {
+                        self.apply_update(ctx);
+                    } else {
+                        self.start_update_download(ctx);
+                    }
+                }
+            } else {
+                self.update_dialog = false;
+            }
+        }
     }
 
     fn display_ip(&self) -> String {
@@ -2261,6 +2433,34 @@ impl App {
             }
         }
 
+        if let Some(offer) = self.update_offer.clone() {
+            let label = if self.update_phase == UpdatePhase::Ready {
+                "更新已就绪".to_owned()
+            } else {
+                format!("可更新 v{}", offer.version)
+            };
+            let chip_w = text_w(&label, FONT_SM) + 22.0;
+            let edge = if running { button.left() - 32.0 } else { button.left() };
+            let chip = Rect::from_min_size(
+                Pos2::new(edge - chip_w - 8.0, rect.center().y - 13.0),
+                Vec2::new(chip_w, 26.0),
+            );
+            let resp = ui.interact(chip, egui::Id::new("update-chip"), Sense::click());
+            let hovered = resp.hovered();
+            p.rect_filled(
+                chip,
+                CornerRadius::same(13),
+                ACCENT().gamma_multiply(if hovered { 0.22 } else { 0.13 }),
+            );
+            txt(&p, chip.center(), Align2::CENTER_CENTER, &label, FONT_SM, ACCENT());
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.update_dialog = true;
+            }
+        }
+
         p.line_segment([Pos2::new(rect.left(), rect.bottom() - 0.5), Pos2::new(rect.right(), rect.bottom() - 0.5)], Stroke::new(1.0, BORDER()));
     }
 
@@ -2331,6 +2531,148 @@ impl App {
             ..Default::default()
         });
         let _ = self.actions.send(service::Action::KernelStart { proxy, target });
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update_rx.is_some() || self.update_phase != UpdatePhase::Idle {
+            return;
+        }
+        self.update_manual = manual;
+        self.update_phase = UpdatePhase::Checking;
+        self.update_error = None;
+        self.next_update_check = Instant::now() + Duration::from_secs(6 * 3600);
+        let proxy = self.effective_proxy();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = updater::check(&proxy);
+            let _ = tx.send(UpdateMsg::Checked(result));
+            ctx.request_repaint();
+        });
+        self.update_rx = Some(rx);
+    }
+
+    fn start_update_download(&mut self, ctx: &egui::Context) {
+        let Some(offer) = self.update_offer.clone() else {
+            return;
+        };
+        if self.update_phase != UpdatePhase::Idle {
+            return;
+        }
+        self.update_phase = UpdatePhase::Downloading;
+        self.update_progress = (0, offer.size);
+        self.update_error = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            let result = updater::download(&offer, |done, total| {
+                if last.elapsed() >= Duration::from_millis(200) {
+                    last = Instant::now();
+                    let _ = tx.send(UpdateMsg::Progress(done, total));
+                    ctx.request_repaint();
+                }
+            });
+            let _ = tx.send(UpdateMsg::Downloaded(result));
+            ctx.request_repaint();
+        });
+        self.update_rx = Some(rx);
+    }
+
+    fn apply_update(&mut self, ctx: &egui::Context) {
+        if self.config_dirty {
+            self.toast(ctx, "请先保存当前配置修改后再安装更新", false);
+            self.tab = Tab::Config;
+            return;
+        }
+        let Some(path) = self.update_file.clone() else {
+            self.toast(ctx, "更新包尚未下载完成", false);
+            return;
+        };
+        match updater::apply(&path) {
+            Ok(()) => {
+                self.update_dialog = false;
+                self.toast(ctx, "已启动更新程序，请在管理员授权中确认", true);
+            }
+            Err(e) => self.toast(ctx, e, false),
+        }
+    }
+
+    fn skip_update(&mut self, ctx: &egui::Context) {
+        let Some(version) = self.update_offer.as_ref().map(|o| o.version.clone()) else {
+            return;
+        };
+        settings::write_skip_version(&version);
+        self.update_skipped = Some(version);
+        self.update_dialog = false;
+        self.toast(ctx, "已跳过该版本，手动检查仍会提示", true);
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.update_rx.take() else {
+            return;
+        };
+        let mut finished = false;
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                UpdateMsg::Checked(result) => {
+                    finished = true;
+                    self.update_phase = UpdatePhase::Idle;
+                    let manual = self.update_manual;
+                    match result {
+                        Ok(Some(offer)) => {
+                            self.update_error = None;
+                            let skipped = self.update_skipped.as_deref() == Some(offer.version.as_str());
+                            let changed = self
+                                .update_offer
+                                .as_ref()
+                                .map(|old| old.version != offer.version)
+                                .unwrap_or(true);
+                            self.update_offer = Some(offer);
+                            // Auto checks stay quiet for a skipped version and
+                            // do not re-open the dialog for one already shown.
+                            if manual || (!skipped && changed) {
+                                self.update_dialog = true;
+                            }
+                        }
+                        Ok(None) => {
+                            self.update_error = None;
+                            if manual {
+                                self.toast(ctx, "当前已是最新版本", true);
+                            }
+                        }
+                        Err(e) => {
+                            self.update_error = Some(e.clone());
+                            if manual {
+                                self.toast(ctx, e, false);
+                            }
+                        }
+                    }
+                }
+                UpdateMsg::Progress(done, total) => {
+                    self.update_progress = (done, total);
+                }
+                UpdateMsg::Downloaded(result) => {
+                    finished = true;
+                    match result {
+                        Ok(path) => {
+                            self.update_file = Some(path);
+                            self.update_phase = UpdatePhase::Ready;
+                            self.update_error = None;
+                            self.toast(ctx, "更新包已下载并校验完成", true);
+                        }
+                        Err(e) => {
+                            self.update_phase = UpdatePhase::Idle;
+                            self.update_error = Some(e.clone());
+                            self.toast(ctx, e, false);
+                        }
+                    }
+                }
+            }
+        }
+        if !finished {
+            self.update_rx = Some(rx);
+        }
     }
 
     fn status_tab(&mut self, ui: &mut egui::Ui) {
@@ -3262,10 +3604,21 @@ impl App {
                 ui.label(RichText::new("登录时自动启动").size(FONT_BASE).color(MUTED()));
             });
             ui.horizontal(|ui| {
-                if kit::switch(ui, minimized) {
+                let mut flipped = false;
+                ui.add_enabled_ui(enabled, |ui| {
+                    flipped = kit::switch(ui, minimized);
+                });
+                if flipped {
                     minimized = !minimized;
                 }
-                ui.label(RichText::new("启动后最小化到托盘").size(FONT_BASE).color(MUTED()));
+                ui.label(
+                    RichText::new("启动后最小化到托盘")
+                        .size(FONT_BASE)
+                        .color(if enabled { MUTED() } else { DIM() }),
+                );
+                if !enabled {
+                    ui.label(RichText::new("开启自启后可设置").size(FONT_XS).color(DIM()));
+                }
             });
             if enabled != current_enabled || (enabled && minimized != self.autostart_min) {
                 self.autostart_min = minimized;
@@ -3309,7 +3662,87 @@ impl App {
 
         ui.add_space(8.0);
         card_frame().show(ui, |ui| {
-            ui.label(RichText::new(format!("EasyTier 原生客户端 {VERSION}")).size(FONT_BASE).color(MUTED()));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("客户端更新").size(FONT_LG).color(TEXT()));
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("当前 {VERSION}")).size(FONT_SM).color(MUTED()));
+                if let Some(offer) = &self.update_offer {
+                    ui.label(
+                        RichText::new(format!("最新 v{}", offer.version))
+                            .size(FONT_SM)
+                            .color(ACCENT()),
+                    );
+                }
+            });
+            ui.add_space(4.0);
+            let hint = match self.update_phase {
+                UpdatePhase::Checking => "正在检查更新…",
+                _ => "启动后自动检查，每 6 小时一次；更新只替换客户端程序，不改动内核与网络配置",
+            };
+            ui.label(RichText::new(hint).size(FONT_XS).color(DIM()));
+            if let Some(err) = &self.update_error {
+                ui.add_space(2.0);
+                ui.label(RichText::new(truncate(err, 96)).size(FONT_SM).color(WARN()));
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let checking = self.update_phase == UpdatePhase::Checking;
+                if kit::button(
+                    ui,
+                    kit::Btn::new(if checking { "检查中…" } else { "检查更新" })
+                        .enabled(!checking && self.update_rx.is_none()),
+                )
+                .clicked()
+                {
+                    self.start_update_check(&ctx, true);
+                }
+                if self.update_offer.is_some() {
+                    let primary = if self.update_phase == UpdatePhase::Ready {
+                        "重启并完成更新"
+                    } else {
+                        "立即更新"
+                    };
+                    if self.update_phase != UpdatePhase::Downloading
+                        && kit::button(ui, kit::Btn::new(primary).kind(kit::BtnKind::Primary))
+                            .clicked()
+                    {
+                        if self.update_phase == UpdatePhase::Ready {
+                            self.apply_update(&ctx);
+                        } else {
+                            self.start_update_download(&ctx);
+                        }
+                    }
+                    if kit::button(ui, kit::Btn::new("跳过此版本").kind(kit::BtnKind::Ghost))
+                        .clicked()
+                    {
+                        self.skip_update(&ctx);
+                    }
+                }
+            });
+            if self.update_phase == UpdatePhase::Downloading {
+                let (done, total) = self.update_progress;
+                let fraction = if total > 0 {
+                    (done as f32 / total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_width(ui.available_width().min(420.0))
+                        .text(format!(
+                            "{} / {}",
+                            service::format_bytes(done as f64),
+                            service::format_bytes(total as f64)
+                        )),
+                );
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("EasyTier 原生客户端 {VERSION}"))
+                    .size(FONT_XS)
+                    .color(DIM()),
+            );
         });
     }
 
@@ -4649,6 +5082,13 @@ fn nice_speed_max(peak: f32) -> f32 {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
+        self.poll_update(ctx);
+        if self.update_rx.is_none()
+            && self.update_phase == UpdatePhase::Idle
+            && Instant::now() >= self.next_update_check
+        {
+            self.start_update_check(ctx, false);
+        }
 
         if self.theme_mode == theme::Mode::System
             && theme::resolved_light(ctx, self.theme_mode) != self.light
@@ -4658,9 +5098,18 @@ impl eframe::App for App {
 
         #[cfg(windows)]
         {
-            if self.gate.take_quit() {
-                self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.quitting {
+                self.gate.ack_quit();
+            }
+            if self.gate.take_quit() && !self.quitting {
+                if self.config_dirty {
+                    // A quit request (tray menu or update helper) must not
+                    // silently discard unsaved edits; the prompt decides.
+                    self.confirm_close = true;
+                } else {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
             if self.gate.take_show() && !self.quitting {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -4818,6 +5267,12 @@ fn main() -> eframe::Result<()> {
 #[cfg(windows)]
 fn windows_main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(idx) = args.iter().position(|arg| arg == "--apply-update") {
+        if let Some(target) = args.get(idx + 1) {
+            std::process::exit(updater::run_apply(std::path::Path::new(target)));
+        }
+        std::process::exit(2);
+    }
     let helper = args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--tray" | "--minimized" | "--silent"));

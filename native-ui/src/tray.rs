@@ -116,6 +116,10 @@ pub fn run_helper(open_ui: bool) {
     let mut last_refresh = Instant::now();
     loop {
         gate::pump_messages();
+        if gate::tray_exit_requested() {
+            // Update helper: leave the service (and running networks) alone.
+            break;
+        }
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(()) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -207,7 +211,12 @@ fn toggle_current() {
 
 fn quit() {
     if gate::signal_quit() {
-        std::thread::sleep(Duration::from_millis(1200));
+        // The UI may still wait on the unsaved-config prompt; only a committed
+        // exit acknowledges, and only then may the shared service stop.
+        if !gate::wait_quit_ack(3500) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(300));
     }
     let _ = service::shutdown(Duration::from_millis(1500));
 }
