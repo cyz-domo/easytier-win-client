@@ -10,6 +10,7 @@ use eframe::egui::{
 };
 use serde_json::json;
 
+mod backup;
 mod config;
 mod icons;
 mod kit;
@@ -91,6 +92,15 @@ enum UpdateMsg {
     Checked(Result<Option<updater::Offer>, String>),
     Progress(u64, u64),
     Downloaded(Result<std::path::PathBuf, String>),
+}
+
+enum BackupMsg {
+    BackedUp(Result<backup::BackupOutcome, String>),
+    Restored {
+        channel: backup::Channel,
+        replace: bool,
+        result: Result<backup::VaultPayload, String>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -844,6 +854,13 @@ struct App {
     update_skipped: Option<String>,
     next_update_check: Instant,
     update_rx: Option<Receiver<UpdateMsg>>,
+    backup_cfg: backup::BackupConfig,
+    backup_busy: bool,
+    backup_show_secrets: bool,
+    backup_status: Option<(String, bool)>,
+    backup_rx: Option<Receiver<BackupMsg>>,
+    backup_restore_replace: bool,
+    backup_channel_tab: usize,
     actions: Sender<service::Action>,
     events: Receiver<service::Event>,
     #[cfg(windows)]
@@ -983,6 +1000,13 @@ impl App {
             update_skipped: settings::read_skip_version(),
             next_update_check: Instant::now() + Duration::from_secs(5),
             update_rx: None,
+            backup_cfg: backup::load_config(),
+            backup_busy: false,
+            backup_show_secrets: false,
+            backup_status: None,
+            backup_rx: None,
+            backup_restore_replace: false,
+            backup_channel_tab: 0,
             actions,
             events,
             #[cfg(windows)]
@@ -2731,6 +2755,248 @@ impl App {
         self.toast(ctx, "已跳过该版本，手动检查仍会提示", true);
     }
 
+    fn start_backup_all(&mut self, ctx: &egui::Context) {
+        if self.backup_busy {
+            return;
+        }
+        backup::save_config(&self.backup_cfg);
+        let items: Vec<backup::BackupInstance> = self
+            .instances
+            .iter()
+            .map(backup::BackupInstance::from)
+            .collect();
+        let cfg = self.backup_cfg.clone();
+        let proxy = self.effective_proxy();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.backup_rx = Some(rx);
+        self.backup_busy = true;
+        self.backup_status = Some(("正在加密并上传到已启用渠道…".to_owned(), true));
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let res = backup::backup_all(&cfg, &items, &proxy);
+            let _ = tx.send(BackupMsg::BackedUp(res));
+            repaint.request_repaint();
+        });
+    }
+
+    fn start_restore(&mut self, ctx: &egui::Context, channel: backup::Channel) {
+        if self.backup_busy {
+            return;
+        }
+        backup::save_config(&self.backup_cfg);
+        let cfg = self.backup_cfg.clone();
+        let proxy = self.effective_proxy();
+        let replace = self.backup_restore_replace;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.backup_rx = Some(rx);
+        self.backup_busy = true;
+        self.backup_status = Some((format!("正在从 {} 下载并解密备份…", channel.label()), true));
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let result = backup::restore_from(channel, &cfg, &proxy);
+            let _ = tx.send(BackupMsg::Restored {
+                channel,
+                replace,
+                result,
+            });
+            repaint.request_repaint();
+        });
+    }
+
+    fn poll_backup(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.backup_rx.as_ref() else {
+            return;
+        };
+        let mut msg = None;
+        match rx.try_recv() {
+            Ok(m) => msg = Some(m),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.backup_rx = None;
+                self.backup_busy = false;
+                return;
+            }
+        }
+        self.backup_rx = None;
+        self.backup_busy = false;
+        let Some(msg) = msg else {
+            return;
+        };
+        match msg {
+            BackupMsg::BackedUp(Ok(out)) => {
+                if let Some(id) = out.new_gist_id {
+                    self.backup_cfg.gist_id = id;
+                }
+                let summary = if out.failed.is_empty() {
+                    format!(
+                        "已加密备份 {} 个网络到：{}",
+                        out.instance_count,
+                        out.succeeded.join("、")
+                    )
+                } else {
+                    let errs: Vec<String> = out
+                        .failed
+                        .iter()
+                        .map(|(ch, e)| format!("{ch}（{e}）"))
+                        .collect();
+                    if out.succeeded.is_empty() {
+                        format!("备份失败：{}", errs.join("；"))
+                    } else {
+                        format!(
+                            "部分成功（{}），失败：{}",
+                            out.succeeded.join("、"),
+                            errs.join("；")
+                        )
+                    }
+                };
+                let all_ok = out.failed.is_empty();
+                if !out.succeeded.is_empty() {
+                    self.backup_cfg.last_backup_at = out.timestamp;
+                    self.backup_cfg.last_backup_summary = summary.clone();
+                }
+                backup::save_config(&self.backup_cfg);
+                self.backup_status = Some((summary.clone(), all_ok));
+                self.toast(ctx, summary, all_ok);
+            }
+            BackupMsg::BackedUp(Err(e)) => {
+                self.backup_status = Some((e.clone(), false));
+                self.toast(ctx, e, false);
+            }
+            BackupMsg::Restored {
+                channel,
+                replace,
+                result,
+            } => match result {
+                Ok(payload) => self.apply_restored_instances(ctx, channel, payload, replace),
+                Err(e) => {
+                    self.backup_status = Some((e.clone(), false));
+                    self.toast(ctx, e, false);
+                }
+            },
+        }
+    }
+
+    fn apply_restored_instances(
+        &mut self,
+        ctx: &egui::Context,
+        channel: backup::Channel,
+        payload: backup::VaultPayload,
+        replace: bool,
+    ) {
+        if payload.instances.is_empty() {
+            let msg = format!("{} 中的备份不包含任何网络实例", channel.label());
+            self.backup_status = Some((msg.clone(), false));
+            self.toast(ctx, msg, false);
+            return;
+        }
+
+        // Before a destructive replace, seal a local emergency snapshot so
+        // nothing can be lost accidentally.
+        if replace && !self.instances.is_empty() {
+            let current_items: Vec<backup::BackupInstance> = self
+                .instances
+                .iter()
+                .map(backup::BackupInstance::from)
+                .collect();
+            if let Ok(vault) = backup::seal_vault(&current_items, &self.backup_cfg.passphrase) {
+                let _ = backup::write_local_file(
+                    &backup::emergency_snapshot_path().to_string_lossy(),
+                    &vault,
+                );
+            }
+        }
+
+        let mut used_ports: std::collections::HashSet<u16> =
+            self.instances.iter().map(|i| i.rpc_port).collect();
+        let mut alloc_port = |preferred: u16| -> u16 {
+            if preferred > 0 && !used_ports.contains(&preferred) {
+                used_ports.insert(preferred);
+                return preferred;
+            }
+            for p in 15888..=16887 {
+                if !used_ports.contains(&p) {
+                    used_ports.insert(p);
+                    return p;
+                }
+            }
+            preferred.max(15888)
+        };
+
+        let mut kept_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut created = 0usize;
+        let mut updated = 0usize;
+
+        for item in &payload.instances {
+            let existing = self
+                .instances
+                .iter()
+                .find(|i| i.id == item.id || i.name == item.name)
+                .cloned();
+            if let Some(ex) = existing {
+                kept_ids.insert(ex.id.clone());
+                let sync_payload = json!({
+                    "instance_id": ex.id,
+                    "name": item.name,
+                    "config_toml": item.config_toml,
+                    "rpc_port": ex.rpc_port,
+                    "auto_start": item.auto_start,
+                    "desired_state": ex.desired,
+                    "remote_manage_enabled": item.remote_manage,
+                    "rpc_whitelist_cidrs": item.whitelist,
+                    "console_log_level": item.console_log_level,
+                });
+                let _ = self.actions.send(service::Action::Sync { payload: sync_payload });
+                updated += 1;
+            } else {
+                let id = if item.id.trim().is_empty() {
+                    uuid::Uuid::new_v4().to_string()
+                } else {
+                    item.id.clone()
+                };
+                kept_ids.insert(id.clone());
+                let rpc_port = alloc_port(item.rpc_port);
+                let create_payload = json!({
+                    "instance_id": id,
+                    "name": item.name,
+                    "config_toml": item.config_toml,
+                    "rpc_port": rpc_port,
+                    "auto_start": item.auto_start,
+                    "desired_state": "stopped",
+                    "remote_manage_enabled": item.remote_manage,
+                    "rpc_whitelist_cidrs": item.whitelist,
+                    "console_log_level": item.console_log_level,
+                });
+                let _ = self.actions.send(service::Action::Create { payload: create_payload });
+                created += 1;
+            }
+        }
+
+        let mut removed = 0usize;
+        if replace {
+            for ex in &self.instances {
+                if !kept_ids.contains(&ex.id) {
+                    let _ = self.actions.send(service::Action::Remove { id: ex.id.clone() });
+                    removed += 1;
+                }
+            }
+        }
+
+        let _ = self.actions.send(service::Action::Refresh);
+        let msg = if replace {
+            format!(
+                "已从 {} 覆盖恢复：新增 {created}、更新 {updated}、移除 {removed} 个网络",
+                channel.label()
+            )
+        } else {
+            format!(
+                "已从 {} 合并恢复：新增 {created}、更新 {updated} 个网络",
+                channel.label()
+            )
+        };
+        self.backup_status = Some((msg.clone(), true));
+        self.toast(ctx, msg, true);
+    }
+
     fn poll_update(&mut self, ctx: &egui::Context) {
         let Some(rx) = self.update_rx.take() else {
             return;
@@ -3828,6 +4094,9 @@ impl App {
         });
 
         ui.add_space(8.0);
+        self.backup_settings_card(ui, &ctx);
+
+        ui.add_space(8.0);
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("客户端更新").size(FONT_LG).color(TEXT()));
@@ -3910,6 +4179,304 @@ impl App {
                     .size(FONT_XS)
                     .color(DIM()),
             );
+        });
+    }
+
+    fn backup_settings_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let enabled_count = usize::from(self.backup_cfg.local_enabled)
+            + usize::from(self.backup_cfg.webdav_enabled)
+            + usize::from(self.backup_cfg.gist_enabled);
+        let busy = self.backup_busy;
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("加密备份与多渠道同步").size(FONT_LG).color(TEXT()));
+                ui.add_space(6.0);
+                kit::chip(
+                    ui,
+                    "Argon2id · AES-256-GCM",
+                    ACCENT(),
+                    ACCENT().gamma_multiply(0.14),
+                );
+                if !self.backup_cfg.last_backup_at.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("上次备份：{}", self.backup_cfg.last_backup_at))
+                            .size(FONT_XS)
+                            .color(DIM()),
+                    );
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("所有网络配置均在本机完成零知识加密后再上传，云端仅存密文；凭据通过 Windows DPAPI 保护")
+                    .size(FONT_XS)
+                    .color(DIM()),
+            );
+
+            ui.add_space(10.0);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                form_label(ui, "主备份密码");
+                let r = ui.add_sized(
+                    [260.0, CONTROL_H],
+                    egui::TextEdit::singleline(&mut self.backup_cfg.passphrase)
+                        .password(!self.backup_show_secrets)
+                        .hint_text("设置加密/解密主密码（至少 4 位）"),
+                );
+                if r.changed() {
+                    changed = true;
+                }
+                if kit::button(
+                    ui,
+                    kit::Btn::new(if self.backup_show_secrets { "隐藏" } else { "显示" })
+                        .kind(kit::BtnKind::Ghost),
+                )
+                .clicked()
+                {
+                    self.backup_show_secrets = !self.backup_show_secrets;
+                }
+                if kit::button(ui, kit::Btn::new("保存凭据")).clicked() {
+                    backup::save_config(&self.backup_cfg);
+                    self.toast(ctx, "已安全保存备份配置与凭据", true);
+                }
+            });
+
+            ui.add_space(10.0);
+            let ch_labels = [
+                if self.backup_cfg.local_enabled { "● 本地文件" } else { "本地文件" },
+                if self.backup_cfg.webdav_enabled { "● WebDAV" } else { "WebDAV" },
+                if self.backup_cfg.gist_enabled { "● GitHub Gist" } else { "GitHub Gist" },
+            ];
+            if let Some(pick) = kit::segmented(ui, "backup-channel-tab", &ch_labels, self.backup_channel_tab) {
+                self.backup_channel_tab = pick;
+            }
+            ui.add_space(8.0);
+
+            egui::Frame::new()
+                .fill(if is_light() { BG() } else { INPUT() })
+                .stroke(Stroke::new(1.0, BORDER()))
+                .corner_radius(CornerRadius::same(RADIUS))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    let field_w = (ui.available_width() - FORM_LABEL_W - 16.0).clamp(200.0, 460.0);
+                    match self.backup_channel_tab {
+                        0 => {
+                            ui.horizontal(|ui| {
+                                form_label(ui, "启用本地备份");
+                                if kit::switch(ui, self.backup_cfg.local_enabled) {
+                                    self.backup_cfg.local_enabled = !self.backup_cfg.local_enabled;
+                                    changed = true;
+                                }
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("导出为 .etvault 加密文件，便于离线归档或 U 盘迁移")
+                                        .size(FONT_XS)
+                                        .color(DIM()),
+                                );
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, "备份文件路径");
+                                if ui
+                                    .add_sized(
+                                        [field_w, CONTROL_H],
+                                        egui::TextEdit::singleline(&mut self.backup_cfg.local_path)
+                                            .hint_text("例如 C:\\Users\\...\\easytier-backup.etvault"),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(8.0);
+                            if kit::button(
+                                ui,
+                                kit::Btn::new("从本地文件恢复").enabled(!busy),
+                            )
+                            .clicked()
+                            {
+                                self.start_restore(ctx, backup::Channel::Local);
+                            }
+                        }
+                        1 => {
+                            ui.horizontal(|ui| {
+                                form_label(ui, "启用 WebDAV");
+                                if kit::switch(ui, self.backup_cfg.webdav_enabled) {
+                                    self.backup_cfg.webdav_enabled = !self.backup_cfg.webdav_enabled;
+                                    changed = true;
+                                }
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("支持坚果云、Nextcloud、Alist、群晖等标准 WebDAV")
+                                        .size(FONT_XS)
+                                        .color(DIM()),
+                                );
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, "文件完整 URL");
+                                if ui
+                                    .add_sized(
+                                        [field_w, CONTROL_H],
+                                        egui::TextEdit::singleline(&mut self.backup_cfg.webdav_url)
+                                            .hint_text("https://dav.jianguoyun.com/dav/EasyTier/easytier-backup.etvault"),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, "用户名");
+                                if ui
+                                    .add_sized(
+                                        [field_w, CONTROL_H],
+                                        egui::TextEdit::singleline(&mut self.backup_cfg.webdav_user)
+                                            .hint_text("WebDAV 账号 / 邮箱"),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, "应用密码");
+                                if ui
+                                    .add_sized(
+                                        [field_w, CONTROL_H],
+                                        egui::TextEdit::singleline(&mut self.backup_cfg.webdav_pass)
+                                            .password(!self.backup_show_secrets)
+                                            .hint_text("WebDAV 密码或应用专用密码"),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(8.0);
+                            if kit::button(
+                                ui,
+                                kit::Btn::new("从 WebDAV 恢复").enabled(!busy),
+                            )
+                            .clicked()
+                            {
+                                self.start_restore(ctx, backup::Channel::WebDav);
+                            }
+                        }
+                        _ => {
+                            ui.horizontal(|ui| {
+                                form_label(ui, "启用 Gist");
+                                if kit::switch(ui, self.backup_cfg.gist_enabled) {
+                                    self.backup_cfg.gist_enabled = !self.backup_cfg.gist_enabled;
+                                    changed = true;
+                                }
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("私有 Gist 存储密文，自带版本历史；复用上方网络代理")
+                                        .size(FONT_XS)
+                                        .color(DIM()),
+                                );
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, "GitHub Token");
+                                if ui
+                                    .add_sized(
+                                        [field_w, CONTROL_H],
+                                        egui::TextEdit::singleline(&mut self.backup_cfg.gist_token)
+                                            .password(!self.backup_show_secrets)
+                                            .hint_text("仅需勾选 gist 权限的 Personal Access Token"),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, "Gist ID");
+                                if ui
+                                    .add_sized(
+                                        [field_w, CONTROL_H],
+                                        egui::TextEdit::singleline(&mut self.backup_cfg.gist_id)
+                                            .hint_text("留空则在首次备份时自动创建私有 Gist 并回填"),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, "文件名");
+                                if ui
+                                    .add_sized(
+                                        [field_w, CONTROL_H],
+                                        egui::TextEdit::singleline(&mut self.backup_cfg.gist_filename)
+                                            .hint_text("easytier-backup.etvault"),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(8.0);
+                            if kit::button(
+                                ui,
+                                kit::Btn::new("从 GitHub Gist 恢复").enabled(!busy),
+                            )
+                            .clicked()
+                            {
+                                self.start_restore(ctx, backup::Channel::Gist);
+                            }
+                        }
+                    }
+                });
+
+            if changed {
+                backup::save_config(&self.backup_cfg);
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let backup_lbl = if busy {
+                    "正在处理…".to_owned()
+                } else {
+                    format!("一键加密备份到已启用渠道 ({enabled_count})")
+                };
+                if kit::button(
+                    ui,
+                    kit::Btn::new(&backup_lbl)
+                        .kind(kit::BtnKind::Primary)
+                        .enabled(!busy && enabled_count > 0 && !self.instances.is_empty()),
+                )
+                .clicked()
+                {
+                    self.start_backup_all(ctx);
+                }
+                ui.add_space(10.0);
+                ui.label(RichText::new("恢复策略：").size(FONT_SM).color(MUTED()));
+                if let Some(mode) = kit::segmented(
+                    ui,
+                    "backup-restore-mode",
+                    &["合并导入", "覆盖还原"],
+                    usize::from(self.backup_restore_replace),
+                ) {
+                    self.backup_restore_replace = mode == 1;
+                }
+            });
+
+            if let Some((msg, ok)) = &self.backup_status {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(msg)
+                        .size(FONT_SM)
+                        .color(if *ok { OK() } else { ERR() }),
+                );
+            }
         });
     }
 
@@ -5322,6 +5889,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
         self.poll_update(ctx);
+        self.poll_backup(ctx);
         if self.update_rx.is_none()
             && self.update_phase == UpdatePhase::Idle
             && Instant::now() >= self.next_update_check
