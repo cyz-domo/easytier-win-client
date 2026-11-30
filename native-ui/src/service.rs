@@ -362,8 +362,10 @@ fn run(ctx: egui::Context, action_rx: Receiver<Action>, event_tx: Sender<Event>)
                             let lines: Vec<String> = text
                                 .lines()
                                 .map(|l| {
-                                    let line = l.trim_end();
-                                    line.strip_prefix("[stderr] ").unwrap_or(line).to_owned()
+                                    // Strip before trimming: a blank stderr line
+                                    // arrives as "[stderr] " and trim_end would
+                                    // leave a literal "[stderr]" text line.
+                                    l.strip_prefix("[stderr] ").unwrap_or(l).trim_end().to_owned()
                                 })
                                 .filter(|l| !l.is_empty())
                                 .collect();

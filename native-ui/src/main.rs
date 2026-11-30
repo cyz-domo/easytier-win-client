@@ -4132,12 +4132,14 @@ impl App {
 
         if copy_logs {
             let ctx = ui.ctx().clone();
-            let count = text.lines().count();
+            // Count records, not physical lines: one timestamped segment with
+            // its continuation lines reads as a single log entry.
+            let count = shown;
             if count == 0 {
                 self.toast(&ctx, "没有可复制的日志", false);
             } else {
                 ctx.copy_text(text);
-                self.toast(&ctx, format!("已复制 {count} 行日志"), true);
+                self.toast(&ctx, format!("已复制 {count} 条日志"), true);
             }
         }
     }
