@@ -1,0 +1,128 @@
+name: Native UI Release (UI Only)
+
+on:
+  push:
+    tags:
+      - 'native-v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag (e.g. native-v0.5.0; leave empty to use native-v<Cargo.toml version>)
+        default: ''
+        required: false
+        type: string
+      base_installer_tag:
+        description: Tag of the latest full installer release for first-time users
+        default: 'native-v0.4.1'
+        required: false
+        type: string
+
+jobs:
+  build-ui:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native-ui
+          key: ui-only-${{ matrix.target }}
+
+      - name: Build native UI (${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path native-ui/Cargo.toml --target ${{ matrix.target }}
+          New-Item -ItemType Directory -Force -Path dist-ui | Out-Null
+          $out = "dist-ui/easytier-native-ui-${{ matrix.arch }}.exe"
+          Copy-Item "native-ui/target/${{ matrix.target }}/release/easytier-native-ui.exe" $out
+          Get-Item $out | ForEach-Object { Write-Host ("UI binary: {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: easytier-native-ui-${{ matrix.arch }}
+          path: dist-ui/*
+          if-no-files-found: error
+
+  release:
+    needs: build-ui
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Resolve version and generate manifest
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.release_tag }}" ]; then
+            tag="${{ inputs.release_tag }}"
+          else
+            cargo_ver=$(grep -m1 '^version' native-ui/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+            tag="native-v${cargo_ver}"
+          fi
+          version="${tag#native-v}"
+          base_tag="${{ inputs.base_installer_tag }}"
+          if [ -z "$base_tag" ]; then
+            base_tag="native-v0.4.1"
+          fi
+
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "base_tag=${base_tag}" >> "$GITHUB_OUTPUT"
+
+          base_url="https://github.com/${{ github.repository }}/releases/download/${tag}"
+          manifest="artifacts/latest-native.json"
+          {
+            printf '{\n  "version": "%s",\n  "tag": "%s",\n  "notes": "",\n  "assets": {\n' "$version" "$tag"
+            first=1
+            for arch in x64 arm64; do
+              f="artifacts/easytier-native-ui-${arch}/easytier-native-ui-${arch}.exe"
+              [ -f "$f" ] || continue
+              sha=$(sha256sum "$f" | cut -d' ' -f1)
+              size=$(stat -c%s "$f")
+              if [ "$first" -eq 0 ]; then printf ',\n'; fi
+              first=0
+              printf '    "%s": {"file": "easytier-native-ui-%s.exe", "url": "%s/easytier-native-ui-%s.exe", "sha256": "%s", "size": %s}' "$arch" "$arch" "$base_url" "$arch" "$sha" "$size"
+            done
+            printf '\n  }\n}\n'
+          } > "$manifest"
+          cat "$manifest"
+
+          cat > release-body.md <<EOF
+          > **本版本为轻量 UI 增量更新包**（仅更新客户端界面程序，不改动后台服务与 EasyTier 内核配置）。
+          >
+          > - **已安装用户**：直接打开客户端等待自动推送，或在「全局设置 → 客户端更新」中一键更新；也可手动下载对应架构的 \`easytier-native-ui-*.exe\` 覆盖替换。
+          > - **首次安装用户**：请先前往基础完整安装包 **[${base_tag}](https://github.com/${{ github.repository }}/releases/tag/${base_tag})** 下载并安装（包含 NSIS 安装程序、后台服务与 EasyTier 内核），安装完成后启动客户端即可自动热更新至本版本。
+          EOF
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: EasyTier Native ${{ steps.meta.outputs.version }} (UI Update)
+          body_path: release-body.md
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/latest-native.json
+            artifacts/easytier-native-ui-x64/**
+            artifacts/easytier-native-ui-arm64/**
