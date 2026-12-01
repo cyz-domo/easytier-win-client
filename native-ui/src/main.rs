@@ -5986,16 +5986,101 @@ impl App {
                         &mut cfg.enable_udp_broadcast_relay,
                     );
                     changed |= opt_toggle_row(&mut cols[1], "Magic DNS", &mut cfg.enable_magic_dns);
+                    changed |= opt_toggle_row(
+                        &mut cols[0],
+                        i18n::t("优先节点中继", "Prefer Peer Relay"),
+                        &mut cfg.prefer_peer_relay,
+                    );
+                    changed |= opt_toggle_row(
+                        &mut cols[1],
+                        i18n::t("DHCPv6 自动分配", "DHCPv6 Auto"),
+                        &mut cfg.dhcpv6,
+                    );
                 });
                 ui.label(
                     RichText::new(i18n::t(
-                        "UDP 广播中继仅 Windows；Magic DNS 会修改系统 DNS",
-                        "UDP Broadcast Relay is Windows-only; Magic DNS modifies system DNS",
+                        "UDP 广播中继仅 Windows；Magic DNS 会修改系统 DNS；DHCPv6 需 2.7.1+ 内核",
+                        "UDP Broadcast Relay is Windows-only; Magic DNS modifies system DNS; DHCPv6 requires core 2.7.1+",
                     ))
                     .size(FONT_SM)
                     .color(DIM()),
                 );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    form_label(ui, i18n::t("默认协议", "Default Proto"));
+                    let protos = [
+                        (i18n::t("默认", "Default"), ""),
+                        ("tcp", "tcp"),
+                        ("udp", "udp"),
+                        ("quic", "quic"),
+                        ("wg", "wg"),
+                        ("ws", "ws"),
+                        ("wss", "wss"),
+                    ];
+                    let labels: Vec<&str> = protos.iter().map(|(l, _)| *l).collect();
+                    let cur = cfg.default_protocol.trim().to_ascii_lowercase();
+                    let sel = protos.iter().position(|(_, v)| *v == cur.as_str()).unwrap_or(0);
+                    if let Some(picked) = kit::segmented(ui, "cfg-default-proto", &labels, sel) {
+                        cfg.default_protocol = protos[picked].1.to_owned();
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    form_label(ui, i18n::t("加密算法", "Encryption"));
+                    let algos = [
+                        (i18n::t("默认", "Default"), ""),
+                        ("aes-gcm", "aes-gcm"),
+                        ("aes-256-gcm", "aes-256-gcm"),
+                        ("chacha20", "chacha20"),
+                        ("xor", "xor"),
+                    ];
+                    let labels: Vec<&str> = algos.iter().map(|(l, _)| *l).collect();
+                    let cur = cfg.encryption_algorithm.trim().to_ascii_lowercase();
+                    let sel = algos.iter().position(|(_, v)| *v == cur.as_str()).unwrap_or(0);
+                    if let Some(picked) = kit::segmented(ui, "cfg-enc-algo", &labels, sel) {
+                        cfg.encryption_algorithm = algos[picked].1.to_owned();
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    form_label(ui, i18n::t("数据压缩", "Compression"));
+                    let comps = [
+                        (i18n::t("无", "None"), ""),
+                        ("Zstd", "Zstd"),
+                        ("LZO (2.7.1+)", "Lzo"),
+                    ];
+                    let labels: Vec<&str> = comps.iter().map(|(l, _)| *l).collect();
+                    let sel = match cfg.data_compress_algo.trim().to_ascii_lowercase().as_str() {
+                        "zstd" => 1,
+                        "lzo" => 2,
+                        _ => 0,
+                    };
+                    if let Some(picked) = kit::segmented(ui, "cfg-compress-algo", &labels, sel) {
+                        cfg.data_compress_algo = comps[picked].1.to_owned();
+                        changed = true;
+                    }
+                });
                 ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    form_label(ui, i18n::t("线程数", "Thread Count"));
+                    let mut threads = cfg.multi_thread_count.unwrap_or(0);
+                    if ui
+                        .add_sized(
+                            [90.0, FORM_ROW_H],
+                            egui::DragValue::new(&mut threads).range(0..=64).speed(1.0),
+                        )
+                        .changed()
+                    {
+                        cfg.multi_thread_count = if threads == 0 { None } else { Some(threads) };
+                        changed = true;
+                    }
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(i18n::t("0 = 默认（开启多线程后生效）", "0 = Default (requires Multi-Thread)"))
+                            .size(FONT_XS)
+                            .color(DIM()),
+                    );
+                });
                 ui.horizontal(|ui| {
                     form_label(ui, "MTU");
                     let mut mtu = cfg.mtu.unwrap_or(0);
@@ -6030,8 +6115,43 @@ impl App {
                     ui.add_space(6.0);
                     ui.label(RichText::new(i18n::t("0 = 不限速", "0 = Unlimited")).size(FONT_XS).color(DIM()));
                 });
+                ui.horizontal(|ui| {
+                    form_label(ui, i18n::t("中继限速 B/s", "Relay Limit B/s"));
+                    let mut flimit = cfg.foreign_relay_bps_limit.unwrap_or(0);
+                    if ui
+                        .add_sized(
+                            [130.0, FORM_ROW_H],
+                            egui::DragValue::new(&mut flimit)
+                                .range(0..=1_000_000_000u64)
+                                .speed(1024.0),
+                        )
+                        .changed()
+                    {
+                        cfg.foreign_relay_bps_limit = if flimit == 0 { None } else { Some(flimit) };
+                        changed = true;
+                    }
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(i18n::t("0 = 不限速（限制替外部网络中继速率）", "0 = Unlimited (foreign relay cap)"))
+                            .size(FONT_XS)
+                            .color(DIM()),
+                    );
+                });
                 changed |= text_row(ui, i18n::t("TUN 接口名", "TUN Device"), &mut cfg.dev_name, i18n::t("留空自动生成", "Leave empty for auto"));
                 changed |= text_row(ui, i18n::t("凭据文件", "Credential File"), &mut cfg.credential_file, i18n::t("留空使用默认", "Leave empty for default"));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(i18n::t("自定义 STUN 服务器（留空使用内置默认）", "Custom STUN Servers (empty = built-in default)"))
+                        .size(FONT_SM)
+                        .color(MUTED()),
+                );
+                changed |= string_list(ui, &mut cfg.stun_servers, "stun.miwifi.com:3478");
+                ui.label(
+                    RichText::new(i18n::t("自定义 TCP STUN 服务器（2.7.0+，留空使用默认）", "Custom TCP STUN Servers (2.7.0+, empty = default)"))
+                        .size(FONT_SM)
+                        .color(MUTED()),
+                );
+                changed |= string_list(ui, &mut cfg.tcp_stun_servers, "stun.miwifi.com:3478");
             });
 
             ui.add_space(8.0);

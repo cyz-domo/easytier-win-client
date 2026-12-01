@@ -240,6 +240,7 @@ impl AclConfig {
 pub struct NetworkConfig {
     pub instance_id: String,
     pub dhcp: bool,
+    pub dhcpv6: Option<bool>,
     pub virtual_ipv4: String,
     pub network_length: u8,
     pub hostname: String,
@@ -273,6 +274,14 @@ pub struct NetworkConfig {
     pub relay_all_peer_rpc: Option<bool>,
     pub need_p2p: Option<bool>,
     pub multi_thread: Option<bool>,
+    pub multi_thread_count: Option<u32>,
+    pub prefer_peer_relay: Option<bool>,
+    pub default_protocol: String,
+    pub encryption_algorithm: String,
+    pub data_compress_algo: String,
+    pub foreign_relay_bps_limit: Option<u64>,
+    pub stun_servers: Vec<String>,
+    pub tcp_stun_servers: Vec<String>,
     pub proxy_forward_by_system: Option<bool>,
     pub disable_encryption: Option<bool>,
     pub disable_tcp_hole_punching: Option<bool>,
@@ -302,6 +311,7 @@ impl Default for NetworkConfig {
         Self {
             instance_id: String::new(),
             dhcp: true,
+            dhcpv6: None,
             virtual_ipv4: String::new(),
             network_length: 24,
             hostname: "localhost".to_owned(),
@@ -339,6 +349,14 @@ impl Default for NetworkConfig {
             relay_all_peer_rpc: None,
             need_p2p: None,
             multi_thread: None,
+            multi_thread_count: None,
+            prefer_peer_relay: None,
+            default_protocol: String::new(),
+            encryption_algorithm: String::new(),
+            data_compress_algo: String::new(),
+            foreign_relay_bps_limit: None,
+            stun_servers: Vec::new(),
+            tcp_stun_servers: Vec::new(),
             proxy_forward_by_system: None,
             disable_encryption: None,
             disable_tcp_hole_punching: None,
@@ -437,6 +455,13 @@ pub fn decode_toml(text: &str) -> Result<NetworkConfig, String> {
         cfg.instance_id = id;
     }
     cfg.dhcp = bool_value(&doc, "dhcp").unwrap_or(true);
+    cfg.dhcpv6 = bool_value(&doc, "dhcpv6");
+    if let Some(list) = string_list(&doc, "stun_servers") {
+        cfg.stun_servers = list;
+    }
+    if let Some(list) = string_list(&doc, "tcp_stun_servers") {
+        cfg.tcp_stun_servers = list;
+    }
     if let Some(ipv4) = str_value(&doc, "ipv4") {
         if !ipv4.trim().is_empty() {
             if let Some((addr, len)) = ipv4.split_once('/') {
@@ -585,6 +610,44 @@ pub fn decode_toml(text: &str) -> Result<NetworkConfig, String> {
         cfg.relay_all_peer_rpc = bool_value(flags, "relay_all_peer_rpc");
         cfg.need_p2p = bool_value(flags, "need_p2p");
         cfg.multi_thread = bool_value(flags, "multi_thread");
+        if let Some(cnt) = flags.get("multi_thread_count").and_then(toml::Value::as_integer) {
+            if cnt > 0 {
+                cfg.multi_thread_count = Some(cnt as u32);
+            }
+        }
+        cfg.prefer_peer_relay = bool_value(flags, "prefer_peer_relay");
+        if let Some(proto) = str_value(flags, "default_protocol") {
+            cfg.default_protocol = proto;
+        }
+        if let Some(alg) = str_value(flags, "encryption_algorithm") {
+            cfg.encryption_algorithm = alg;
+        }
+        if let Some(comp) = flags.get("data_compress_algo") {
+            if let Some(s) = comp.as_str() {
+                cfg.data_compress_algo = match s.trim().to_ascii_lowercase().as_str() {
+                    "zstd" => "Zstd".to_owned(),
+                    "lzo" => "Lzo".to_owned(),
+                    _ => String::new(),
+                };
+            } else if let Some(n) = comp.as_integer() {
+                cfg.data_compress_algo = match n {
+                    2 => "Zstd".to_owned(),
+                    3 => "Lzo".to_owned(),
+                    _ => String::new(),
+                };
+            }
+        }
+        if let Some(limit) = flags.get("foreign_relay_bps_limit") {
+            if let Some(n) = limit.as_integer() {
+                if n >= 0 {
+                    cfg.foreign_relay_bps_limit = Some(n as u64);
+                }
+            } else if let Some(s) = limit.as_str() {
+                if let Ok(v) = s.trim().parse::<u64>() {
+                    cfg.foreign_relay_bps_limit = Some(v);
+                }
+            }
+        }
         cfg.proxy_forward_by_system = bool_value(flags, "proxy_forward_by_system");
         cfg.disable_encryption = bool_value(flags, "enable_encryption").map(|v| !v);
         cfg.disable_tcp_hole_punching = bool_value(flags, "disable_tcp_hole_punching");
@@ -754,6 +817,17 @@ pub fn encode_toml(cfg: &NetworkConfig, include_instance_id: bool) -> String {
         lines.push(format!("instance_id = {}", quote(&cfg.instance_id)));
     }
     lines.push(format!("dhcp = {}", cfg.dhcp));
+    if cfg.dhcpv6 == Some(true) {
+        lines.push("dhcpv6 = true".to_owned());
+    }
+    let stun = clean_list(&cfg.stun_servers);
+    if !stun.is_empty() {
+        lines.push(format!("stun_servers = {}", array(&stun)));
+    }
+    let tcp_stun = clean_list(&cfg.tcp_stun_servers);
+    if !tcp_stun.is_empty() {
+        lines.push(format!("tcp_stun_servers = {}", array(&tcp_stun)));
+    }
     if !cfg.dhcp && !cfg.virtual_ipv4.trim().is_empty() {
         lines.push(format!(
             "ipv4 = {}",
@@ -871,6 +945,7 @@ pub fn encode_toml(cfg: &NetworkConfig, include_instance_id: bool) -> String {
     push_opt("relay_all_peer_rpc", cfg.relay_all_peer_rpc);
     push_opt("need_p2p", cfg.need_p2p);
     push_opt("multi_thread", cfg.multi_thread);
+    push_opt("prefer_peer_relay", cfg.prefer_peer_relay);
     push_opt("proxy_forward_by_system", cfg.proxy_forward_by_system);
     push_opt("enable_encryption", cfg.disable_encryption.map(|v| !v));
     push_opt("disable_tcp_hole_punching", cfg.disable_tcp_hole_punching);
@@ -902,6 +977,29 @@ pub fn encode_toml(cfg: &NetworkConfig, include_instance_id: bool) -> String {
     lines.push(format!("dev_name = {}", quote(&dev_name)));
     if let Some(limit) = cfg.instance_recv_bps_limit {
         lines.push(format!("instance_recv_bps_limit = {limit}"));
+    }
+    if let Some(limit) = cfg.foreign_relay_bps_limit {
+        lines.push(format!("foreign_relay_bps_limit = {limit}"));
+    }
+    if let Some(cnt) = cfg.multi_thread_count {
+        if cnt > 0 {
+            lines.push(format!("multi_thread_count = {cnt}"));
+        }
+    }
+    if !cfg.default_protocol.trim().is_empty() {
+        lines.push(format!("default_protocol = {}", quote(cfg.default_protocol.trim())));
+    }
+    if !cfg.encryption_algorithm.trim().is_empty() {
+        lines.push(format!(
+            "encryption_algorithm = {}",
+            quote(cfg.encryption_algorithm.trim())
+        ));
+    }
+    if !cfg.data_compress_algo.trim().is_empty() && cfg.data_compress_algo != "None" {
+        lines.push(format!(
+            "data_compress_algo = {}",
+            quote(cfg.data_compress_algo.trim())
+        ));
     }
 
     encode_acl_v1(&cfg.acl, &mut lines);
@@ -1014,6 +1112,7 @@ const TOP_LEVEL_KNOWN: &[&str] = &[
     "instance_name",
     "instance_id",
     "dhcp",
+    "dhcpv6",
     "ipv4",
     "ipv6_public_addr_auto",
     "hostname",
@@ -1024,6 +1123,8 @@ const TOP_LEVEL_KNOWN: &[&str] = &[
     "mtu",
     "credential_file",
     "socks5_proxy",
+    "stun_servers",
+    "tcp_stun_servers",
     "peer",
     "proxy_network",
     "port_forward",
@@ -1046,6 +1147,12 @@ const FLAG_KNOWN: &[&str] = &[
     "relay_all_peer_rpc",
     "need_p2p",
     "multi_thread",
+    "multi_thread_count",
+    "prefer_peer_relay",
+    "default_protocol",
+    "encryption_algorithm",
+    "data_compress_algo",
+    "foreign_relay_bps_limit",
     "proxy_forward_by_system",
     "enable_encryption",
     "disable_tcp_hole_punching",
