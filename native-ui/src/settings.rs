@@ -23,6 +23,20 @@ pub struct LocalProxy {
     pub label: String,
 }
 
+impl LocalProxy {
+    pub fn display_label(&self) -> &str {
+        if !crate::i18n::is_en() {
+            return &self.label;
+        }
+        match self.label.as_str() {
+            "系统代理" => "System Proxy",
+            "v2rayN 混合端口" => "v2rayN Mixed",
+            "HTTP 代理" => "HTTP Proxy",
+            other => other,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Autostart {
     pub enabled: bool,

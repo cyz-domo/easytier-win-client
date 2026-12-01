@@ -129,18 +129,38 @@ impl KernelProgress {
         matches!(self.status.as_str(), "completed" | "failed" | "cancelled")
     }
 
-    pub fn phase_label(&self) -> &str {
+    pub fn phase_label(&self) -> &'static str {
         match self.phase.as_str() {
-            "queued" => "排队中",
-            "downloading" => "下载中",
-            "verifying" => "校验文件",
-            "extracting" => "解压",
-            "stopping" => "停止内核",
-            "installing" => "安装",
-            "completed" => "已完成",
-            "failed" => "失败",
-            "cancelled" => "已取消",
-            _ => "准备中",
+            "queued" => crate::i18n::t("排队中", "Queued"),
+            "downloading" => crate::i18n::t("下载中", "Downloading"),
+            "verifying" => crate::i18n::t("校验文件", "Verifying"),
+            "extracting" => crate::i18n::t("解压", "Extracting"),
+            "stopping" => crate::i18n::t("停止内核", "Stopping core"),
+            "installing" => crate::i18n::t("安装", "Installing"),
+            "completed" => crate::i18n::t("已完成", "Completed"),
+            "failed" => crate::i18n::t("失败", "Failed"),
+            "cancelled" => crate::i18n::t("已取消", "Cancelled"),
+            _ => crate::i18n::t("准备中", "Preparing"),
+        }
+    }
+
+    pub fn display_message(&self) -> String {
+        if !crate::i18n::is_en() {
+            return self.message.clone();
+        }
+        let msg = self.message.trim();
+        if msg.contains("内核更新完成") {
+            "EasyTier core updated".to_owned()
+        } else if msg.contains("已取消") {
+            "Core update cancelled".to_owned()
+        } else if msg.contains("正在下载") {
+            "Downloading EasyTier core…".to_owned()
+        } else if msg.contains("正在解压") {
+            "Extracting EasyTier core…".to_owned()
+        } else if msg.contains("正在安装") || msg.contains("正在替换") {
+            "Installing EasyTier core…".to_owned()
+        } else {
+            self.message.clone()
         }
     }
 }

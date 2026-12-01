@@ -4260,7 +4260,7 @@ impl App {
             }
         } else if let Some(addr) = value.strip_prefix("local:") {
             match self.proxies.iter().find(|p| p.addr == addr) {
-                Some(proxy) => format!("{} · {}", proxy.label, proxy.addr),
+                Some(proxy) => format!("{} · {}", proxy.display_label(), proxy.addr),
                 None => format!("{} {addr}", i18n::t("本地代理", "Local Proxy")),
             }
         } else {
@@ -4388,7 +4388,7 @@ impl App {
                         let proxies = self.proxies.clone();
                         for proxy in proxies {
                             let value = format!("local:{}", proxy.addr);
-                            let label = format!("{} · {}", proxy.label, proxy.addr);
+                            let label = format!("{} · {}", proxy.display_label(), proxy.addr);
                             ui.selectable_value(&mut self.kernel_proxy, value, label);
                         }
                         ui.selectable_value(&mut self.kernel_proxy, "mirror".to_owned(), i18n::t("自定义镜像前缀", "Custom Mirror"));
@@ -4494,14 +4494,16 @@ impl App {
                         .desired_width(ui.available_width().min(540.0))
                         .text(format!("{:.0}%", kernel.percent)),
                 );
-                let detail = if kernel.total > 0 {
+                let detail = if kernel.total > 1 {
                     format!(
                         "{} / {}",
                         service::format_bytes(kernel.downloaded as f64),
                         service::format_bytes(kernel.total as f64)
                     )
-                } else {
+                } else if kernel.downloaded > 1 {
                     service::format_bytes(kernel.downloaded as f64)
+                } else {
+                    String::new()
                 };
                 let color = if kernel.status == "failed" {
                     ERR()
@@ -4510,11 +4512,13 @@ impl App {
                 } else {
                     MUTED()
                 };
-                ui.label(
-                    RichText::new(format!("{} · {} · {}", kernel.phase_label(), detail, truncate(&kernel.message, 56)))
-                        .size(FONT_SM)
-                        .color(color),
-                );
+                let kmsg = kernel.display_message();
+                let line = if detail.is_empty() {
+                    format!("{} · {}", kernel.phase_label(), truncate(&kmsg, 56))
+                } else {
+                    format!("{} · {} · {}", kernel.phase_label(), detail, truncate(&kmsg, 56))
+                };
+                ui.label(RichText::new(line).size(FONT_SM).color(color));
             }
         });
 
