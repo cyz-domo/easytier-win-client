@@ -5930,84 +5930,178 @@ impl App {
                 ui.label(RichText::new(i18n::t("协议与性能", "Protocols & Performance")).size(FONT_LG).strong().color(TEXT()));
                 ui.add_space(6.0);
                 ui.columns(2, |cols| {
-                    changed |= bool_toggle_row(&mut cols[0], i18n::t("延迟优先", "Latency First"), &mut cfg.latency_first);
-                    changed |= opt_toggle_row(&mut cols[1], i18n::t("多线程", "Multi-Thread"), &mut cfg.multi_thread);
-                    changed |= opt_toggle_row(&mut cols[0], i18n::t("禁用 P2P", "Disable P2P"), &mut cfg.disable_p2p);
-                    changed |= opt_toggle_row(&mut cols[1], i18n::t("仅 P2P", "P2P Only"), &mut cfg.p2p_only);
-                    changed |= opt_toggle_row(&mut cols[0], i18n::t("懒建立 P2P", "Lazy P2P"), &mut cfg.lazy_p2p);
-                    changed |= opt_toggle_row(&mut cols[1], i18n::t("需要 P2P", "Need P2P"), &mut cfg.need_p2p);
-                    changed |= opt_toggle_row(
+                    changed |= bool_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("延迟优先", "Latency First"),
+                        &mut cfg.latency_first,
+                        i18n::t("优先选择延迟最低的路径转发流量，而非默认的最短跳数路径", "Prefer the lowest-latency route instead of fewest hops"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[1],
+                        i18n::t("多线程", "Multi-Thread"),
+                        &mut cfg.multi_thread,
+                        i18n::t("启用多线程运行时以提升高带宽场景的吞吐性能（默认单线程）", "Enable multi-threaded runtime for higher throughput (single-threaded by default)"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("禁用 P2P", "Disable P2P"),
+                        &mut cfg.disable_p2p,
+                        i18n::t("禁止节点间直连打洞，所有流量强制通过中继节点转发", "Disable peer-to-peer direct connections; relay all traffic"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[1],
+                        i18n::t("仅 P2P", "P2P Only"),
+                        &mut cfg.p2p_only,
+                        i18n::t("仅在直连成功时通信，拒绝通过中继服务器转发数据流量", "Communicate only over direct P2P links; disallow relay fallback"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("懒建立 P2P", "Lazy P2P"),
+                        &mut cfg.lazy_p2p,
+                        i18n::t("仅在两个节点之间实际有流量往来时才按需发起 P2P 打洞，节省连接开销", "Establish P2P connections on demand only when traffic flows between peers"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[1],
+                        i18n::t("需要 P2P", "Need P2P"),
+                        &mut cfg.need_p2p,
+                        i18n::t("要求节点尝试维护 P2P 连接状态", "Require maintaining P2P connectivity with peers"),
+                    );
+                    changed |= opt_toggle_row_tip(
                         &mut cols[0],
                         i18n::t("禁用 TCP 打洞", "Disable TCP Punching"),
                         &mut cfg.disable_tcp_hole_punching,
+                        i18n::t("关闭 TCP NAT 打洞，仅尝试 UDP 等其他方式建立直连", "Disable TCP NAT hole punching"),
                     );
-                    changed |= opt_toggle_row(
+                    changed |= opt_toggle_row_tip(
                         &mut cols[1],
                         i18n::t("禁用 UDP 打洞", "Disable UDP Punching"),
                         &mut cfg.disable_udp_hole_punching,
+                        i18n::t("关闭 UDP NAT 打洞，适用于 UDP 被运营商限速或拦截的网络", "Disable UDP NAT hole punching (useful when UDP is throttled or blocked)"),
                     );
-                    changed |= opt_toggle_row(
+                    changed |= opt_toggle_row_tip(
                         &mut cols[0],
                         i18n::t("禁用对称 NAT 打洞", "Disable Sym NAT Punch"),
                         &mut cfg.disable_sym_hole_punching,
+                        i18n::t("关闭针对对称型 NAT（NAT4）的端口预测打洞，避免发送大量探测包", "Disable symmetric NAT (NAT4) port-prediction hole punching"),
                     );
-                    changed |= opt_toggle_row(&mut cols[1], i18n::t("禁用 UPnP", "Disable UPnP"), &mut cfg.disable_upnp);
-                    changed |= opt_toggle_row(&mut cols[0], i18n::t("KCP 代理", "KCP Proxy"), &mut cfg.enable_kcp_proxy);
-                    changed |= opt_toggle_row(
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[1],
+                        i18n::t("禁用 UPnP", "Disable UPnP"),
+                        &mut cfg.disable_upnp,
+                        i18n::t("不向路由器请求 UPnP 自动端口映射", "Do not request UPnP automatic port mapping from the router"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("KCP 代理", "KCP Proxy"),
+                        &mut cfg.enable_kcp_proxy,
+                        i18n::t("将虚拟网络内的 TCP 流量转为 KCP 传输，显著改善高丢包/高延迟链路的体验", "Proxy virtual TCP traffic over KCP to improve performance on lossy/high-latency links"),
+                    );
+                    changed |= opt_toggle_row_tip(
                         &mut cols[1],
                         i18n::t("禁用 KCP 入站", "Disable KCP Input"),
                         &mut cfg.disable_kcp_input,
+                        i18n::t("拒绝接收其他节点发往本机的 KCP 代理连接", "Reject incoming KCP-proxied connections from other peers"),
                     );
-                    changed |= opt_toggle_row(&mut cols[0], i18n::t("QUIC 代理", "QUIC Proxy"), &mut cfg.enable_quic_proxy);
-                    changed |= opt_toggle_row(
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("QUIC 代理", "QUIC Proxy"),
+                        &mut cfg.enable_quic_proxy,
+                        i18n::t("将虚拟网络内的 TCP 流量转为 QUIC 传输，减少队头阻塞并改善弱网表现", "Proxy virtual TCP traffic over QUIC to reduce head-of-line blocking"),
+                    );
+                    changed |= opt_toggle_row_tip(
                         &mut cols[1],
                         i18n::t("禁用 QUIC 入站", "Disable QUIC Input"),
                         &mut cfg.disable_quic_input,
+                        i18n::t("拒绝接收其他节点发往本机的 QUIC 代理连接", "Reject incoming QUIC-proxied connections from other peers"),
                     );
-                    changed |= opt_toggle_row(&mut cols[0], i18n::t("使用 smoltcp", "Use smoltcp"), &mut cfg.use_smoltcp);
-                    changed |= opt_toggle_row(&mut cols[1], i18n::t("无 TUN 模式", "No TUN Mode"), &mut cfg.no_tun);
-                    changed |= opt_toggle_row(&mut cols[0], i18n::t("绑定物理设备", "Bind Device"), &mut cfg.bind_device);
-                    changed |= opt_toggle_row(
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("使用 smoltcp", "Use smoltcp"),
+                        &mut cfg.use_smoltcp,
+                        i18n::t("在用户态使用 smoltcp 协议栈处理子网代理与 KCP/QUIC 转发，无需系统内核转发", "Use userspace smoltcp TCP/IP stack for subnet proxy and KCP/QUIC forwarding"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[1],
+                        i18n::t("无 TUN 模式", "No TUN Mode"),
+                        &mut cfg.no_tun,
+                        i18n::t("不创建虚拟网卡，仅作为中继节点、SOCKS5 代理或端口转发网关运行", "Run without creating a TUN adapter (for relay, SOCKS5, or port forwarding only)"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("绑定物理设备", "Bind Device"),
+                        &mut cfg.bind_device,
+                        i18n::t("将底层 Socket 绑定到物理网卡，防止流量回环进入虚拟网卡造成路由死循环", "Bind sockets to the physical NIC to prevent routing loops through TUN"),
+                    );
+                    changed |= opt_toggle_row_tip(
                         &mut cols[1],
                         i18n::t("系统转发", "System Forward"),
                         &mut cfg.proxy_forward_by_system,
+                        i18n::t("子网代理流量交由操作系统内核路由表转发，而非 EasyTier 内置 NAT", "Forward subnet proxy packets via OS kernel routing instead of built-in NAT"),
                     );
-                    changed |= opt_toggle_row(&mut cols[0], i18n::t("禁用加密", "Disable Encryption"), &mut cfg.disable_encryption);
-                    changed |= opt_toggle_row(&mut cols[1], i18n::t("禁用 IPv6", "Disable IPv6"), &mut cfg.disable_ipv6);
-                    changed |= opt_toggle_row(&mut cols[0], i18n::t("私有模式", "Private Mode"), &mut cfg.enable_private_mode);
-                    changed |= opt_toggle_row(
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("禁用加密", "Disable Encryption"),
+                        &mut cfg.disable_encryption,
+                        i18n::t("关闭节点间流量加密以换取更高吞吐（仅限可信内网，网络内所有节点需一致）", "Disable traffic encryption for maximum speed (must match all peers)"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[1],
+                        i18n::t("禁用 IPv6", "Disable IPv6"),
+                        &mut cfg.disable_ipv6,
+                        i18n::t("禁止使用 IPv6 建立节点间连接与传输", "Disable IPv6 transport for peer connections"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("私有模式", "Private Mode"),
+                        &mut cfg.enable_private_mode,
+                        i18n::t("拒绝与不同网络名称/密钥的节点建立连接，不参与公共网络中继", "Refuse connections from other networks and do not relay foreign traffic"),
+                    );
+                    changed |= opt_toggle_row_tip(
                         &mut cols[1],
                         i18n::t("转发全部 Peer RPC", "Relay All Peer RPC"),
                         &mut cfg.relay_all_peer_rpc,
+                        i18n::t("允许帮其他网络转发控制面 RPC 数据包", "Relay control-plane RPC packets for all peers including foreign networks"),
                     );
-                    changed |= opt_toggle_row(
+                    changed |= opt_toggle_row_tip(
                         &mut cols[0],
                         i18n::t("UDP 广播中继", "UDP Broadcast Relay"),
                         &mut cfg.enable_udp_broadcast_relay,
+                        i18n::t("跨虚拟网转发局域网 UDP 广播包（仅 Windows，常用于联机游戏发现房间）", "Relay LAN UDP broadcast packets across the virtual LAN (Windows-only, great for LAN games)"),
                     );
-                    changed |= opt_toggle_row(&mut cols[1], "Magic DNS", &mut cfg.enable_magic_dns);
-                    changed |= opt_toggle_row(
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[1],
+                        "Magic DNS",
+                        &mut cfg.enable_magic_dns,
+                        i18n::t("启用内置域名解析，可直接通过「主机名.et.net」访问组网内设备（会修改系统 DNS）", "Resolve peer hostnames via built-in DNS (e.g. host.et.net); modifies system DNS"),
+                    );
+                    changed |= opt_toggle_row_tip(
                         &mut cols[0],
                         i18n::t("优先节点中继", "Prefer Peer Relay"),
                         &mut cfg.prefer_peer_relay,
+                        i18n::t("无法直连时优先通过同网内其他对等节点中继，而非公共中继服务器", "Prefer relaying through peers in the same network before falling back to public relays"),
                     );
-                    changed |= opt_toggle_row(
+                    changed |= opt_toggle_row_tip(
                         &mut cols[1],
                         i18n::t("DHCPv6 自动分配", "DHCPv6 Auto"),
                         &mut cfg.dhcpv6,
+                        i18n::t("自动为本机分配虚拟 IPv6 地址（EasyTier 2.7.1+ 内核支持，默认关闭）", "Automatically assign a virtual IPv6 address (requires EasyTier 2.7.1+ core)"),
                     );
                 });
                 ui.label(
                     RichText::new(i18n::t(
-                        "UDP 广播中继仅 Windows；Magic DNS 会修改系统 DNS；DHCPv6 需 2.7.1+ 内核",
-                        "UDP Broadcast Relay is Windows-only; Magic DNS modifies system DNS; DHCPv6 requires core 2.7.1+",
+                        "提示：鼠标悬停在任意选项文字上可查看详细说明",
+                        "Tip: Hover over any option label to view its explanation",
                     ))
                     .size(FONT_SM)
                     .color(DIM()),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    form_label(ui, i18n::t("默认协议", "Default Proto"));
+                    form_label_tip(
+                        ui,
+                        i18n::t("默认协议", "Default Proto"),
+                        i18n::t("主动连接其他节点时默认使用的底层传输协议（留默认由内核自动选择）", "Default transport protocol when dialing peers (Default lets core decide)"),
+                    );
                     let protos = [
                         (i18n::t("默认", "Default"), ""),
                         ("tcp", "tcp"),
@@ -6026,7 +6120,11 @@ impl App {
                     }
                 });
                 ui.horizontal(|ui| {
-                    form_label(ui, i18n::t("加密算法", "Encryption"));
+                    form_label_tip(
+                        ui,
+                        i18n::t("加密算法", "Encryption"),
+                        i18n::t("节点间数据加密算法：默认 aes-gcm；无 AES-NI 的设备可选 chacha20；全网节点需一致", "Cipher for peer traffic (default aes-gcm; chacha20 is faster without AES-NI; must match all peers)"),
+                    );
                     let algos = [
                         (i18n::t("默认", "Default"), ""),
                         ("aes-gcm", "aes-gcm"),
@@ -6043,7 +6141,11 @@ impl App {
                     }
                 });
                 ui.horizontal(|ui| {
-                    form_label(ui, i18n::t("数据压缩", "Compression"));
+                    form_label_tip(
+                        ui,
+                        i18n::t("数据压缩", "Compression"),
+                        i18n::t("对传输数据包进行实时压缩：Zstd 压缩率更高；LZO（2.7.1+）延迟更低、CPU 占用更小", "Compress transit packets: Zstd gives higher ratio; LZO (2.7.1+) offers lower latency and CPU cost"),
+                    );
                     let comps = [
                         (i18n::t("无", "None"), ""),
                         ("Zstd", "Zstd"),
@@ -6062,7 +6164,11 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    form_label(ui, i18n::t("线程数", "Thread Count"));
+                    form_label_tip(
+                        ui,
+                        i18n::t("线程数", "Thread Count"),
+                        i18n::t("多线程运行时使用的工作线程数（需先开启上方「多线程」开关，建议设为 2~4）", "Worker thread count when Multi-Thread is enabled (0 = default)"),
+                    );
                     let mut threads = cfg.multi_thread_count.unwrap_or(0);
                     if ui
                         .add_sized(
@@ -6082,7 +6188,11 @@ impl App {
                     );
                 });
                 ui.horizontal(|ui| {
-                    form_label(ui, "MTU");
+                    form_label_tip(
+                        ui,
+                        "MTU",
+                        i18n::t("虚拟网卡最大传输单元（字节）。跨公网或 PPPoE 拨号出现分片丢包时可适当调小（如 1360）", "Virtual NIC Maximum Transmission Unit in bytes (lower e.g. 1360 if experiencing fragmentation)"),
+                    );
                     let mut mtu = cfg.mtu.unwrap_or(0);
                     if ui
                         .add_sized(
@@ -6098,7 +6208,11 @@ impl App {
                     ui.label(RichText::new(i18n::t("0 = 内核默认", "0 = Core default")).size(FONT_XS).color(DIM()));
                 });
                 ui.horizontal(|ui| {
-                    form_label(ui, i18n::t("入站限速 B/s", "Recv Limit B/s"));
+                    form_label_tip(
+                        ui,
+                        i18n::t("入站限速 B/s", "Recv Limit B/s"),
+                        i18n::t("限制当前网络实例的最大接收速率（单位：字节/秒，0 表示不限速）", "Cap inbound receive throughput for this instance in bytes/sec (0 = unlimited)"),
+                    );
                     let mut limit = cfg.instance_recv_bps_limit.unwrap_or(0);
                     if ui
                         .add_sized(
@@ -6116,7 +6230,11 @@ impl App {
                     ui.label(RichText::new(i18n::t("0 = 不限速", "0 = Unlimited")).size(FONT_XS).color(DIM()));
                 });
                 ui.horizontal(|ui| {
-                    form_label(ui, i18n::t("中继限速 B/s", "Relay Limit B/s"));
+                    form_label_tip(
+                        ui,
+                        i18n::t("中继限速 B/s", "Relay Limit B/s"),
+                        i18n::t("作为共享节点替其他网络转发中继流量时的速率上限（单位：字节/秒，0 表示不限速）", "Cap bandwidth when relaying traffic for foreign networks in bytes/sec (0 = unlimited)"),
+                    );
                     let mut flimit = cfg.foreign_relay_bps_limit.unwrap_or(0);
                     if ui
                         .add_sized(
@@ -6499,6 +6617,20 @@ fn form_label(ui: &mut egui::Ui, text: &str) {
     );
 }
 
+fn form_label_tip(ui: &mut egui::Ui, text: &str, tip: &str) {
+    let resp = ui
+        .add_sized(
+            [FORM_LABEL_W, FORM_ROW_H],
+            egui::Label::new(RichText::new(text).size(FONT_SM).color(MUTED()))
+                .halign(egui::Align::LEFT)
+                .sense(Sense::hover()),
+        )
+        .on_hover_text(tip);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Help);
+    }
+}
+
 fn section_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(14.0);
     let (rect, _) =
@@ -6607,6 +6739,26 @@ fn bool_toggle_row(ui: &mut egui::Ui, label: &str, value: &mut bool) -> bool {
     changed
 }
 
+fn bool_toggle_row_tip(ui: &mut egui::Ui, label: &str, value: &mut bool, tip: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        if kit::switch(ui, *value) {
+            *value = !*value;
+            changed = true;
+        }
+        let resp = ui
+            .add(
+                egui::Label::new(RichText::new(label).size(FONT_BASE).color(MUTED()))
+                    .sense(Sense::hover()),
+            )
+            .on_hover_text(tip);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Help);
+        }
+    });
+    changed
+}
+
 fn opt_toggle_row(ui: &mut egui::Ui, label: &str, value: &mut Option<bool>) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -6615,6 +6767,31 @@ fn opt_toggle_row(ui: &mut egui::Ui, label: &str, value: &mut Option<bool>) -> b
             changed = true;
         }
         ui.label(RichText::new(label).size(FONT_BASE).color(MUTED()));
+    });
+    changed
+}
+
+fn opt_toggle_row_tip(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut Option<bool>,
+    tip: &str,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        if kit::switch(ui, *value == Some(true)) {
+            *value = Some(*value != Some(true));
+            changed = true;
+        }
+        let resp = ui
+            .add(
+                egui::Label::new(RichText::new(label).size(FONT_BASE).color(MUTED()))
+                    .sense(Sense::hover()),
+            )
+            .on_hover_text(tip);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Help);
+        }
     });
     changed
 }
