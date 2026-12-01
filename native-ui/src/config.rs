@@ -34,6 +34,208 @@ impl PortForward {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AclChainType {
+    Inbound = 1,
+    Outbound = 2,
+    Forward = 3,
+}
+
+impl AclChainType {
+    pub fn to_i32(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_value(v: &toml::Value) -> Self {
+        if let Some(n) = v.as_integer() {
+            return match n {
+                2 => Self::Outbound,
+                3 => Self::Forward,
+                _ => Self::Inbound,
+            };
+        }
+        if let Some(s) = v.as_str() {
+            return match s.trim().to_ascii_lowercase().as_str() {
+                "outbound" | "out" => Self::Outbound,
+                "forward" | "fwd" => Self::Forward,
+                _ => Self::Inbound,
+            };
+        }
+        Self::Inbound
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AclAction {
+    Noop = 0,
+    Allow = 1,
+    Drop = 2,
+}
+
+impl AclAction {
+    pub fn to_i32(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_value(v: &toml::Value) -> Self {
+        if let Some(n) = v.as_integer() {
+            return match n {
+                0 => Self::Noop,
+                2 => Self::Drop,
+                _ => Self::Allow,
+            };
+        }
+        if let Some(s) = v.as_str() {
+            return match s.trim().to_ascii_lowercase().as_str() {
+                "noop" | "unspecified" => Self::Noop,
+                "drop" | "deny" | "reject" | "block" => Self::Drop,
+                _ => Self::Allow,
+            };
+        }
+        Self::Allow
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AclProtocol {
+    Tcp = 1,
+    Udp = 2,
+    Icmp = 3,
+    Icmpv6 = 4,
+    Any = 5,
+}
+
+impl AclProtocol {
+    pub fn to_i32(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_value(v: &toml::Value) -> Self {
+        if let Some(n) = v.as_integer() {
+            return match n {
+                1 => Self::Tcp,
+                2 => Self::Udp,
+                3 => Self::Icmp,
+                4 => Self::Icmpv6,
+                _ => Self::Any,
+            };
+        }
+        if let Some(s) = v.as_str() {
+            return match s.trim().to_ascii_lowercase().as_str() {
+                "tcp" => Self::Tcp,
+                "udp" => Self::Udp,
+                "icmp" => Self::Icmp,
+                "icmpv6" => Self::Icmpv6,
+                _ => Self::Any,
+            };
+        }
+        Self::Any
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AclGroupDeclare {
+    pub group_name: String,
+    pub group_secret: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AclGroupConfig {
+    pub declares: Vec<AclGroupDeclare>,
+    pub members: Vec<String>,
+}
+
+impl AclGroupConfig {
+    pub fn is_empty(&self) -> bool {
+        self.members.iter().all(|m| m.trim().is_empty())
+            && self
+                .declares
+                .iter()
+                .all(|d| d.group_name.trim().is_empty())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AclRule {
+    pub name: String,
+    pub description: String,
+    pub priority: u32,
+    pub enabled: bool,
+    pub protocol: AclProtocol,
+    pub ports: Vec<String>,
+    pub source_ips: Vec<String>,
+    pub destination_ips: Vec<String>,
+    pub source_ports: Vec<String>,
+    pub action: AclAction,
+    pub rate_limit: u32,
+    pub burst_limit: u32,
+    pub stateful: bool,
+    pub source_groups: Vec<String>,
+    pub destination_groups: Vec<String>,
+}
+
+impl Default for AclRule {
+    fn default() -> Self {
+        Self {
+            name: "rule_1".to_owned(),
+            description: String::new(),
+            priority: 100,
+            enabled: true,
+            protocol: AclProtocol::Any,
+            ports: Vec::new(),
+            source_ips: Vec::new(),
+            destination_ips: Vec::new(),
+            source_ports: Vec::new(),
+            action: AclAction::Allow,
+            rate_limit: 0,
+            burst_limit: 0,
+            stateful: false,
+            source_groups: Vec::new(),
+            destination_groups: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AclChain {
+    pub name: String,
+    pub chain_type: AclChainType,
+    pub description: String,
+    pub enabled: bool,
+    pub default_action: AclAction,
+    pub rules: Vec<AclRule>,
+}
+
+impl AclChain {
+    pub fn new_default(chain_type: AclChainType, index: usize) -> Self {
+        let prefix = match chain_type {
+            AclChainType::Inbound => "inbound",
+            AclChainType::Outbound => "outbound",
+            AclChainType::Forward => "forward",
+        };
+        Self {
+            name: format!("{prefix}_{index}"),
+            chain_type,
+            description: String::new(),
+            enabled: true,
+            default_action: AclAction::Allow,
+            rules: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AclConfig {
+    pub chains: Vec<AclChain>,
+    pub group: AclGroupConfig,
+}
+
+impl AclConfig {
+    pub fn is_empty(&self) -> bool {
+        self.chains.is_empty() && self.group.is_empty()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NetworkConfig {
     pub instance_id: String,
@@ -92,6 +294,7 @@ pub struct NetworkConfig {
     pub dev_name: String,
     pub port_forwards: Vec<PortForward>,
     pub magic_dns_zone: String,
+    pub acl: AclConfig,
 }
 
 impl Default for NetworkConfig {
@@ -157,6 +360,7 @@ impl Default for NetworkConfig {
             dev_name: String::new(),
             port_forwards: Vec::new(),
             magic_dns_zone: String::new(),
+            acl: AclConfig::default(),
         }
     }
 }
@@ -419,7 +623,108 @@ pub fn decode_toml(text: &str) -> Result<NetworkConfig, String> {
         }
     }
 
+    if let Some(acl_table) = doc.get("acl").and_then(toml::Value::as_table) {
+        if let Some(v1) = acl_table.get("acl_v1").and_then(toml::Value::as_table) {
+            cfg.acl = decode_acl_v1(v1);
+        }
+    }
+
     Ok(cfg)
+}
+
+fn decode_acl_v1(v1: &toml::Table) -> AclConfig {
+    let mut acl = AclConfig::default();
+    if let Some(group) = v1.get("group").and_then(toml::Value::as_table) {
+        if let Some(members) = string_list(group, "members") {
+            acl.group.members = members;
+        }
+        for item in table_array(group, "declares") {
+            if let Some(t) = item.as_table() {
+                let name = str_value(t, "group_name").unwrap_or_default();
+                let secret = str_value(t, "group_secret").unwrap_or_default();
+                if !name.is_empty() || !secret.is_empty() {
+                    acl.group.declares.push(AclGroupDeclare {
+                        group_name: name,
+                        group_secret: secret,
+                    });
+                }
+            }
+        }
+    }
+    for (ci, item) in table_array(v1, "chains").iter().enumerate() {
+        let Some(ct) = item.as_table() else { continue };
+        let chain_type = ct
+            .get("chain_type")
+            .map(AclChainType::from_value)
+            .unwrap_or(AclChainType::Inbound);
+        let name = str_value(ct, "name")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("chain_{}", ci + 1));
+        let description = str_value(ct, "description").unwrap_or_default();
+        let enabled = bool_value(ct, "enabled").unwrap_or(true);
+        let default_action = ct
+            .get("default_action")
+            .map(AclAction::from_value)
+            .unwrap_or(AclAction::Allow);
+        let mut rules = Vec::new();
+        for (ri, ritem) in table_array(ct, "rules").iter().enumerate() {
+            let Some(rt) = ritem.as_table() else { continue };
+            let rname = str_value(rt, "name")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("rule_{}", ri + 1));
+            let priority = rt
+                .get("priority")
+                .and_then(toml::Value::as_integer)
+                .map(|n| n.clamp(0, u32::MAX as i64) as u32)
+                .unwrap_or(100);
+            let renabled = bool_value(rt, "enabled").unwrap_or(true);
+            let protocol = rt
+                .get("protocol")
+                .map(AclProtocol::from_value)
+                .unwrap_or(AclProtocol::Any);
+            let action = rt
+                .get("action")
+                .map(AclAction::from_value)
+                .unwrap_or(AclAction::Allow);
+            let rate_limit = rt
+                .get("rate_limit")
+                .and_then(toml::Value::as_integer)
+                .map(|n| n.clamp(0, u32::MAX as i64) as u32)
+                .unwrap_or(0);
+            let burst_limit = rt
+                .get("burst_limit")
+                .and_then(toml::Value::as_integer)
+                .map(|n| n.clamp(0, u32::MAX as i64) as u32)
+                .unwrap_or(0);
+            let stateful = bool_value(rt, "stateful").unwrap_or(false);
+            rules.push(AclRule {
+                name: rname,
+                description: str_value(rt, "description").unwrap_or_default(),
+                priority,
+                enabled: renabled,
+                protocol,
+                ports: string_list(rt, "ports").unwrap_or_default(),
+                source_ips: string_list(rt, "source_ips").unwrap_or_default(),
+                destination_ips: string_list(rt, "destination_ips").unwrap_or_default(),
+                source_ports: string_list(rt, "source_ports").unwrap_or_default(),
+                action,
+                rate_limit,
+                burst_limit,
+                stateful,
+                source_groups: string_list(rt, "source_groups").unwrap_or_default(),
+                destination_groups: string_list(rt, "destination_groups").unwrap_or_default(),
+            });
+        }
+        acl.chains.push(AclChain {
+            name,
+            chain_type,
+            description,
+            enabled,
+            default_action,
+            rules,
+        });
+    }
+    acl
 }
 
 fn fallback_dev_name(id: &str) -> String {
@@ -599,9 +904,110 @@ pub fn encode_toml(cfg: &NetworkConfig, include_instance_id: bool) -> String {
         lines.push(format!("instance_recv_bps_limit = {limit}"));
     }
 
+    encode_acl_v1(&cfg.acl, &mut lines);
+
     let mut text = lines.join("\n");
     text.push('\n');
     text
+}
+
+fn clean_list(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn encode_acl_v1(acl: &AclConfig, lines: &mut Vec<String>) {
+    if acl.is_empty() {
+        return;
+    }
+    if !acl.group.is_empty() {
+        lines.push(String::new());
+        lines.push("[acl.acl_v1.group]".to_owned());
+        let members = clean_list(&acl.group.members);
+        if !members.is_empty() {
+            lines.push(format!("members = {}", array(&members)));
+        }
+        for decl in &acl.group.declares {
+            let gname = decl.group_name.trim();
+            if gname.is_empty() {
+                continue;
+            }
+            lines.push(String::new());
+            lines.push("[[acl.acl_v1.group.declares]]".to_owned());
+            lines.push(format!("group_name = {}", quote(gname)));
+            lines.push(format!("group_secret = {}", quote(decl.group_secret.trim())));
+        }
+    }
+    for (ci, chain) in acl.chains.iter().enumerate() {
+        let cname = if chain.name.trim().is_empty() {
+            format!("chain_{}", ci + 1)
+        } else {
+            chain.name.trim().to_owned()
+        };
+        lines.push(String::new());
+        lines.push("[[acl.acl_v1.chains]]".to_owned());
+        lines.push(format!("name = {}", quote(&cname)));
+        lines.push(format!("chain_type = {}", chain.chain_type.to_i32()));
+        if !chain.description.trim().is_empty() {
+            lines.push(format!("description = {}", quote(chain.description.trim())));
+        }
+        lines.push(format!("enabled = {}", chain.enabled));
+        lines.push(format!("default_action = {}", chain.default_action.to_i32()));
+        for (ri, rule) in chain.rules.iter().enumerate() {
+            let rname = if rule.name.trim().is_empty() {
+                format!("rule_{}", ri + 1)
+            } else {
+                rule.name.trim().to_owned()
+            };
+            lines.push(String::new());
+            lines.push("[[acl.acl_v1.chains.rules]]".to_owned());
+            lines.push(format!("name = {}", quote(&rname)));
+            if !rule.description.trim().is_empty() {
+                lines.push(format!("description = {}", quote(rule.description.trim())));
+            }
+            lines.push(format!("priority = {}", rule.priority));
+            lines.push(format!("enabled = {}", rule.enabled));
+            lines.push(format!("protocol = {}", rule.protocol.to_i32()));
+            lines.push(format!("action = {}", rule.action.to_i32()));
+            if rule.stateful {
+                lines.push("stateful = true".to_owned());
+            }
+            let ports = clean_list(&rule.ports);
+            if !ports.is_empty() {
+                lines.push(format!("ports = {}", array(&ports)));
+            }
+            let src_ports = clean_list(&rule.source_ports);
+            if !src_ports.is_empty() {
+                lines.push(format!("source_ports = {}", array(&src_ports)));
+            }
+            let src_ips = clean_list(&rule.source_ips);
+            if !src_ips.is_empty() {
+                lines.push(format!("source_ips = {}", array(&src_ips)));
+            }
+            let dst_ips = clean_list(&rule.destination_ips);
+            if !dst_ips.is_empty() {
+                lines.push(format!("destination_ips = {}", array(&dst_ips)));
+            }
+            let src_groups = clean_list(&rule.source_groups);
+            if !src_groups.is_empty() {
+                lines.push(format!("source_groups = {}", array(&src_groups)));
+            }
+            let dst_groups = clean_list(&rule.destination_groups);
+            if !dst_groups.is_empty() {
+                lines.push(format!("destination_groups = {}", array(&dst_groups)));
+            }
+            if rule.rate_limit > 0 {
+                lines.push(format!("rate_limit = {}", rule.rate_limit));
+            }
+            if rule.burst_limit > 0 {
+                lines.push(format!("burst_limit = {}", rule.burst_limit));
+            }
+        }
+    }
 }
 
 const TOP_LEVEL_KNOWN: &[&str] = &[
@@ -706,7 +1112,14 @@ pub fn extras_from_toml(text: &str) -> Result<DocumentMut, String> {
             table.remove(key);
         }
     }
-    for key in ["network_identity", "flags", "vpn_portal_config"] {
+    if let Some(table) = doc
+        .as_table_mut()
+        .get_mut("acl")
+        .and_then(Item::as_table_mut)
+    {
+        table.remove("acl_v1");
+    }
+    for key in ["network_identity", "flags", "vpn_portal_config", "acl"] {
         if table_is_empty(doc.as_table().get(key)) {
             doc.remove(key);
         }

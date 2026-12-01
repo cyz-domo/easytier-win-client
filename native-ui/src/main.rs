@@ -6033,6 +6033,11 @@ impl App {
                 changed |= text_row(ui, i18n::t("TUN 接口名", "TUN Device"), &mut cfg.dev_name, i18n::t("留空自动生成", "Leave empty for auto"));
                 changed |= text_row(ui, i18n::t("凭据文件", "Credential File"), &mut cfg.credential_file, i18n::t("留空使用默认", "Leave empty for default"));
             });
+
+            ui.add_space(8.0);
+            card_frame().show(ui, |ui| {
+                changed |= acl_editor(ui, &mut cfg.acl);
+            });
         }
 
         ui.add_space(10.0);
@@ -6587,6 +6592,409 @@ fn port_forwards_editor(ui: &mut egui::Ui, forwards: &mut Vec<config::PortForwar
         forwards.push(config::PortForward::default());
         changed = true;
     }
+    changed
+}
+
+fn acl_csv_field(ui: &mut egui::Ui, label: &str, values: &mut Vec<String>, hint: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [74.0, FORM_ROW_H],
+            egui::Label::new(RichText::new(label).size(FONT_XS).color(MUTED())).halign(egui::Align::LEFT),
+        );
+        let mut buf = values.join(",");
+        let w = (ui.available_width() - 4.0).max(80.0);
+        if ui
+            .add_sized([w, FORM_ROW_H], egui::TextEdit::singleline(&mut buf).hint_text(hint))
+            .changed()
+        {
+            if buf.is_empty() {
+                values.clear();
+            } else {
+                *values = buf.replace('，', ",").split(',').map(str::to_owned).collect();
+            }
+            changed = true;
+        }
+    });
+    changed
+}
+
+fn acl_editor(ui: &mut egui::Ui, acl: &mut config::AclConfig) -> bool {
+    let mut changed = false;
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(i18n::t("访问控制 (ACL)", "Access Control (ACL)"))
+                .size(FONT_LG)
+                .strong()
+                .color(TEXT()),
+        );
+        if !acl.chains.is_empty() {
+            let rule_count: usize = acl.chains.iter().map(|c| c.rules.len()).sum();
+            let badge = if i18n::is_en() {
+                format!("{} chains · {} rules", acl.chains.len(), rule_count)
+            } else {
+                format!("{} 条链 · {} 条规则", acl.chains.len(), rule_count)
+            };
+            kit::chip(ui, &badge, ACCENT(), ACCENT().gamma_multiply(0.14));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let add_btns = [
+                (config::AclChainType::Forward, i18n::t("转发链", "Forward")),
+                (config::AclChainType::Outbound, i18n::t("出站链", "Outbound")),
+                (config::AclChainType::Inbound, i18n::t("入站链", "Inbound")),
+            ];
+            for (ctype, lbl) in add_btns {
+                if kit::button(
+                    ui,
+                    kit::Btn::new(lbl)
+                        .icon(icons::Icon::Plus)
+                        .height(theme::CONTROL_H_SM),
+                )
+                .clicked()
+                {
+                    let idx = acl.chains.len() + 1;
+                    acl.chains.push(config::AclChain::new_default(ctype, idx));
+                    changed = true;
+                }
+            }
+        });
+    });
+
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(i18n::t(
+            "控制进出本机及子网转发的流量权限（优先级从高到低匹配，未命中时执行默认动作；多项用逗号分隔）",
+            "Control inbound, outbound, and forwarded subnet traffic (higher priority matches first; comma-separated values).",
+        ))
+        .size(FONT_XS)
+        .color(DIM()),
+    );
+    ui.add_space(8.0);
+
+    if acl.chains.is_empty() {
+        ui.label(
+            RichText::new(i18n::t(
+                "尚未配置访问控制规则，默认允许全部虚拟网络流量。点击右上角添加入站 / 出站 / 转发规则链。",
+                "No ACL chains configured; all virtual network traffic is allowed by default.",
+            ))
+            .size(FONT_SM)
+            .color(DIM()),
+        );
+    }
+
+    let mut remove_chain: Option<usize> = None;
+    for (ci, chain) in acl.chains.iter_mut().enumerate() {
+        let (type_label, type_col) = match chain.chain_type {
+            config::AclChainType::Inbound => (i18n::t("入站", "Inbound"), RX()),
+            config::AclChainType::Outbound => (i18n::t("出站", "Outbound"), TX()),
+            config::AclChainType::Forward => (i18n::t("转发", "Forward"), WARN()),
+        };
+
+        egui::Frame::new()
+            .fill(if is_light() { BG() } else { INPUT() })
+            .stroke(Stroke::new(1.0, BORDER()))
+            .corner_radius(CornerRadius::same(RADIUS))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    if kit::switch(ui, chain.enabled) {
+                        chain.enabled = !chain.enabled;
+                        changed = true;
+                    }
+                    kit::chip(ui, type_label, type_col, type_col.gamma_multiply(0.14));
+                    if ui
+                        .add_sized(
+                            [132.0, FORM_ROW_H],
+                            egui::TextEdit::singleline(&mut chain.name)
+                                .hint_text(i18n::t("规则链名称", "Chain name")),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(i18n::t("默认", "Default")).size(FONT_XS).color(MUTED()));
+                    let def_opts = [
+                        i18n::t("允许", "Allow"),
+                        i18n::t("拒绝", "Drop"),
+                        i18n::t("无", "Noop"),
+                    ];
+                    let def_sel = match chain.default_action {
+                        config::AclAction::Allow => 0,
+                        config::AclAction::Drop => 1,
+                        config::AclAction::Noop => 2,
+                    };
+                    if let Some(picked) =
+                        kit::segmented(ui, &format!("acl-chain-def-{ci}"), &def_opts, def_sel)
+                    {
+                        chain.default_action = match picked {
+                            0 => config::AclAction::Allow,
+                            1 => config::AclAction::Drop,
+                            _ => config::AclAction::Noop,
+                        };
+                        changed = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if kit::icon_button(
+                            ui,
+                            icons::Icon::Minus,
+                            i18n::t("移除此规则链", "Remove chain"),
+                            true,
+                        )
+                        .clicked()
+                        {
+                            remove_chain = Some(ci);
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+                let mut remove_rule: Option<usize> = None;
+                for (ri, rule) in chain.rules.iter_mut().enumerate() {
+                    egui::Frame::new()
+                        .fill(CARD())
+                        .stroke(Stroke::new(1.0, BORDER().gamma_multiply(0.85)))
+                        .corner_radius(CornerRadius::same(RADIUS_SM))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                if kit::switch(ui, rule.enabled) {
+                                    rule.enabled = !rule.enabled;
+                                    changed = true;
+                                }
+                                if ui
+                                    .add_sized(
+                                        [110.0, FORM_ROW_H],
+                                        egui::TextEdit::singleline(&mut rule.name)
+                                            .hint_text(i18n::t("规则名", "Rule name")),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                let act_opts = [i18n::t("允许", "Allow"), i18n::t("拒绝", "Drop")];
+                                let act_sel = if rule.action == config::AclAction::Drop { 1 } else { 0 };
+                                if let Some(picked) = kit::segmented(
+                                    ui,
+                                    &format!("acl-rule-act-{ci}-{ri}"),
+                                    &act_opts,
+                                    act_sel,
+                                ) {
+                                    rule.action = if picked == 1 {
+                                        config::AclAction::Drop
+                                    } else {
+                                        config::AclAction::Allow
+                                    };
+                                    changed = true;
+                                }
+                                let proto_opts = [
+                                    i18n::t("全部", "Any"),
+                                    "TCP",
+                                    "UDP",
+                                    "ICMP",
+                                ];
+                                let proto_sel = match rule.protocol {
+                                    config::AclProtocol::Tcp => 1,
+                                    config::AclProtocol::Udp => 2,
+                                    config::AclProtocol::Icmp | config::AclProtocol::Icmpv6 => 3,
+                                    config::AclProtocol::Any => 0,
+                                };
+                                if let Some(picked) = kit::segmented(
+                                    ui,
+                                    &format!("acl-rule-proto-{ci}-{ri}"),
+                                    &proto_opts,
+                                    proto_sel,
+                                ) {
+                                    rule.protocol = match picked {
+                                        1 => config::AclProtocol::Tcp,
+                                        2 => config::AclProtocol::Udp,
+                                        3 => config::AclProtocol::Icmp,
+                                        _ => config::AclProtocol::Any,
+                                    };
+                                    changed = true;
+                                }
+                                ui.label(RichText::new(i18n::t("优先级", "Prio")).size(FONT_XS).color(MUTED()));
+                                if ui
+                                    .add_sized(
+                                        [54.0, FORM_ROW_H],
+                                        egui::DragValue::new(&mut rule.priority)
+                                            .range(0..=65535)
+                                            .speed(1.0),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                if ui
+                                    .checkbox(
+                                        &mut rule.stateful,
+                                        RichText::new(i18n::t("状态追踪", "Stateful"))
+                                            .size(FONT_XS)
+                                            .color(MUTED()),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if kit::icon_button(
+                                            ui,
+                                            icons::Icon::Minus,
+                                            i18n::t("移除此规则", "Remove rule"),
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            remove_rule = Some(ri);
+                                        }
+                                    },
+                                );
+                            });
+
+                            ui.add_space(4.0);
+                            ui.columns(2, |cols| {
+                                changed |= acl_csv_field(
+                                    &mut cols[0],
+                                    i18n::t("源 IP/网段", "Source IPs"),
+                                    &mut rule.source_ips,
+                                    "10.126.126.2/32",
+                                );
+                                changed |= acl_csv_field(
+                                    &mut cols[1],
+                                    i18n::t("目标 IP/网段", "Dest IPs"),
+                                    &mut rule.destination_ips,
+                                    "192.168.1.0/24",
+                                );
+                                changed |= acl_csv_field(
+                                    &mut cols[0],
+                                    i18n::t("目标端口", "Dest Ports"),
+                                    &mut rule.ports,
+                                    "22, 80, 8000-8080",
+                                );
+                                changed |= acl_csv_field(
+                                    &mut cols[1],
+                                    i18n::t("源端口", "Src Ports"),
+                                    &mut rule.source_ports,
+                                    "1024-65535",
+                                );
+                                changed |= acl_csv_field(
+                                    &mut cols[0],
+                                    i18n::t("源用户组", "Src Groups"),
+                                    &mut rule.source_groups,
+                                    "admin",
+                                );
+                                changed |= acl_csv_field(
+                                    &mut cols[1],
+                                    i18n::t("目标用户组", "Dst Groups"),
+                                    &mut rule.destination_groups,
+                                    "servers",
+                                );
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+                if let Some(ri) = remove_rule {
+                    chain.rules.remove(ri);
+                    changed = true;
+                }
+
+                if kit::button(
+                    ui,
+                    kit::Btn::new(i18n::t("添加规则", "Add Rule"))
+                        .icon(icons::Icon::Plus)
+                        .height(theme::CONTROL_H_SM),
+                )
+                .clicked()
+                {
+                    let n = chain.rules.len();
+                    let mut r = config::AclRule::default();
+                    r.name = format!("rule_{}", n + 1);
+                    r.priority = 1000u32.saturating_sub((n as u32) * 10).max(10);
+                    chain.rules.push(r);
+                    changed = true;
+                }
+            });
+        ui.add_space(6.0);
+    }
+    if let Some(ci) = remove_chain {
+        acl.chains.remove(ci);
+        changed = true;
+    }
+
+    ui.add_space(4.0);
+    egui::CollapsingHeader::new(
+        RichText::new(i18n::t("用户组配置（可选）", "Group Configuration (Optional)"))
+            .size(FONT_SM)
+            .color(MUTED()),
+    )
+    .id_salt("acl-group-config")
+    .default_open(!acl.group.is_empty())
+    .show(ui, |ui| {
+        changed |= acl_csv_field(
+            ui,
+            i18n::t("所属用户组", "Members"),
+            &mut acl.group.members,
+            "admin, dev",
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(i18n::t("组密钥声明", "Group Declarations"))
+                .size(FONT_XS)
+                .color(MUTED()),
+        );
+        let mut remove_decl: Option<usize> = None;
+        for (di, decl) in acl.group.declares.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let half = ((ui.available_width() - 44.0) / 2.0).max(90.0);
+                changed |= ui
+                    .add_sized(
+                        [half, FORM_ROW_H],
+                        egui::TextEdit::singleline(&mut decl.group_name)
+                            .hint_text(i18n::t("组名（如 admin）", "Group name")),
+                    )
+                    .changed();
+                changed |= ui
+                    .add_sized(
+                        [half, FORM_ROW_H],
+                        egui::TextEdit::singleline(&mut decl.group_secret)
+                            .password(true)
+                            .hint_text(i18n::t("组密钥", "Group secret")),
+                    )
+                    .changed();
+                if kit::icon_button(
+                    ui,
+                    icons::Icon::Minus,
+                    i18n::t("移除此组", "Remove group"),
+                    true,
+                )
+                .clicked()
+                {
+                    remove_decl = Some(di);
+                }
+            });
+        }
+        if let Some(di) = remove_decl {
+            acl.group.declares.remove(di);
+            changed = true;
+        }
+        if kit::button(
+            ui,
+            kit::Btn::new(i18n::t("添加用户组", "Add Group"))
+                .icon(icons::Icon::Plus)
+                .height(theme::CONTROL_H_SM),
+        )
+        .clicked()
+        {
+            acl.group.declares.push(config::AclGroupDeclare::default());
+            changed = true;
+        }
+    });
+
     changed
 }
 
