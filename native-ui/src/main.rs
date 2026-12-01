@@ -6086,6 +6086,24 @@ impl App {
                         &mut cfg.dhcpv6,
                         i18n::t("自动为本机分配虚拟 IPv6 地址（EasyTier 2.7.1+ 内核支持，默认关闭）", "Automatically assign a virtual IPv6 address (requires EasyTier 2.7.1+ core)"),
                     );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("UDP 前向纠错 (FEC)", "UDP FEC (2.7.1+)"),
+                        &mut cfg.enable_udp_fec,
+                        i18n::t("在丢包/弱网环境下通过冗余修复包直接恢复 UDP 丢包，减少重传延迟抖动（需两端均为 2.7.1+ 内核，会增加少量带宽占用）", "Send UDP forward error correction repair packets to recover lost packets without waiting for retransmission (requires 2.7.1+ on both peers)"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[1],
+                        i18n::t("KCP 启用 FEC", "UDP FEC for KCP"),
+                        &mut cfg.enable_udp_fec_kcp,
+                        i18n::t("在 KCP 代理连接上同时启用 UDP 前向纠错（需 2.7.1+ 内核）", "Enable UDP FEC on KCP proxy links as well (requires 2.7.1+ core)"),
+                    );
+                    changed |= opt_toggle_row_tip(
+                        &mut cols[0],
+                        i18n::t("QUIC 启用 FEC", "UDP FEC for QUIC"),
+                        &mut cfg.enable_udp_fec_quic,
+                        i18n::t("在 QUIC 代理连接上同时启用 UDP 前向纠错（需 2.7.1+ 内核）", "Enable UDP FEC on QUIC proxy links as well (requires 2.7.1+ core)"),
+                    );
                 });
                 ui.label(
                     RichText::new(i18n::t(

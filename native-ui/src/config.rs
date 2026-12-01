@@ -276,6 +276,9 @@ pub struct NetworkConfig {
     pub multi_thread: Option<bool>,
     pub multi_thread_count: Option<u32>,
     pub prefer_peer_relay: Option<bool>,
+    pub enable_udp_fec: Option<bool>,
+    pub enable_udp_fec_kcp: Option<bool>,
+    pub enable_udp_fec_quic: Option<bool>,
     pub default_protocol: String,
     pub encryption_algorithm: String,
     pub data_compress_algo: String,
@@ -351,6 +354,9 @@ impl Default for NetworkConfig {
             multi_thread: None,
             multi_thread_count: None,
             prefer_peer_relay: None,
+            enable_udp_fec: None,
+            enable_udp_fec_kcp: None,
+            enable_udp_fec_quic: None,
             default_protocol: String::new(),
             encryption_algorithm: String::new(),
             data_compress_algo: String::new(),
@@ -616,6 +622,9 @@ pub fn decode_toml(text: &str) -> Result<NetworkConfig, String> {
             }
         }
         cfg.prefer_peer_relay = bool_value(flags, "prefer_peer_relay");
+        cfg.enable_udp_fec = bool_value(flags, "enable_udp_fec");
+        cfg.enable_udp_fec_kcp = bool_value(flags, "enable_udp_fec_kcp");
+        cfg.enable_udp_fec_quic = bool_value(flags, "enable_udp_fec_quic");
         if let Some(proto) = str_value(flags, "default_protocol") {
             cfg.default_protocol = proto;
         }
@@ -946,6 +955,15 @@ pub fn encode_toml(cfg: &NetworkConfig, include_instance_id: bool) -> String {
     push_opt("need_p2p", cfg.need_p2p);
     push_opt("multi_thread", cfg.multi_thread);
     push_opt("prefer_peer_relay", cfg.prefer_peer_relay);
+    if cfg.enable_udp_fec == Some(true) {
+        push_opt("enable_udp_fec", Some(true));
+    }
+    if cfg.enable_udp_fec_kcp == Some(true) {
+        push_opt("enable_udp_fec_kcp", Some(true));
+    }
+    if cfg.enable_udp_fec_quic == Some(true) {
+        push_opt("enable_udp_fec_quic", Some(true));
+    }
     push_opt("proxy_forward_by_system", cfg.proxy_forward_by_system);
     push_opt("enable_encryption", cfg.disable_encryption.map(|v| !v));
     push_opt("disable_tcp_hole_punching", cfg.disable_tcp_hole_punching);
@@ -1149,6 +1167,9 @@ const FLAG_KNOWN: &[&str] = &[
     "multi_thread",
     "multi_thread_count",
     "prefer_peer_relay",
+    "enable_udp_fec",
+    "enable_udp_fec_kcp",
+    "enable_udp_fec_quic",
     "default_protocol",
     "encryption_algorithm",
     "data_compress_algo",
