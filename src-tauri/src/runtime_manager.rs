@@ -352,6 +352,11 @@ impl RuntimeManager {
         if let Some(pid) = self.adopted.remove(&cfg.id) {
             terminate_pid(pid);
         }
+        // Clean up any orphaned Wintun PnP adapter left behind by a forceful
+        // termination so restarting with the same dev_name does not fail with
+        // "Failed to create adapter".
+        let dev_name = extract_dev_name(cfg);
+        crate::kernel_updater::cleanup_stale_wintun_adapters(Some(&[dev_name]));
         // The staged config is rewritten on every start; dropping it here
         // keeps the temp dir from accumulating one file per stopped instance.
         if let Ok(path) = staged_config_path(&cfg.id) {
@@ -377,5 +382,31 @@ impl RuntimeManager {
             terminate_pid(pid);
         }
         self.adopted.clear();
+    }
+}
+
+fn extract_dev_name(cfg: &InstanceConfig) -> String {
+    for line in cfg.config_toml.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("dev_name") {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let name = val.trim().trim_matches('"').trim_matches('\'').trim();
+                if !name.is_empty() {
+                    return name.to_owned();
+                }
+            }
+        }
+    }
+    let safe: String = cfg
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(6)
+        .collect();
+    if safe.is_empty() {
+        "et_default".to_owned()
+    } else {
+        format!("et_{safe}")
     }
 }

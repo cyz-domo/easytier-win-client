@@ -5,12 +5,12 @@ on:
     inputs:
       easytier_version:
         description: EasyTier core release version (without leading v)
-        default: '2.6.4'
+        default: '2.7.1'
         required: true
         type: string
       app_version:
         description: App version for the installer (X.Y.Z)
-        default: '0.1.5'
+        default: '0.5.1'
         required: true
         type: string
       release_tag:

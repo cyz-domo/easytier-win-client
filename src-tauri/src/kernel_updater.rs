@@ -1033,6 +1033,89 @@ fn prune_stale_old_files(runtime_dir: &Path) {
     }
 }
 
+/// Remove orphaned EasyTier Wintun PnP adapters left behind when an
+/// `easytier-core.exe` process is forcefully terminated. Only removes
+/// `SWD\Wintun\*` devices matching `target_dev_names` (or `et_*` / `easytier`
+/// when `None`), so third-party Wintun adapters like WireGuard are untouched.
+#[cfg(windows)]
+pub fn cleanup_stale_wintun_adapters(target_dev_names: Option<&[String]>) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let Ok(output) = Command::new("pnputil.exe")
+        .args(["/enum-devices", "/class", "Net"])
+        .creation_flags(0x08000000)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return;
+    };
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let normalized = text.replace("\r\n", "\n");
+    let targets: Vec<String> = target_dev_names
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut removed = false;
+    for block in normalized.split("\n\n") {
+        let mut instance_id: Option<String> = None;
+        let mut matched_desc = false;
+
+        for line in block.lines() {
+            let lower = line.to_ascii_lowercase();
+            if instance_id.is_none() {
+                if let Some(pos) = lower.find("swd\\wintun\\") {
+                    let id = line[pos..].trim().to_owned();
+                    if !id.is_empty() {
+                        instance_id = Some(id);
+                    }
+                    continue;
+                }
+            }
+            if let Some((_, val)) = line.split_once(':').or_else(|| line.split_once('：')) {
+                let desc = val.trim().to_ascii_lowercase();
+                if desc.is_empty() {
+                    continue;
+                }
+                if target_dev_names.is_some() {
+                    if targets
+                        .iter()
+                        .any(|t| desc == *t || desc == format!("{t} tunnel"))
+                    {
+                        matched_desc = true;
+                    }
+                } else if desc.starts_with("et_") || desc.contains("easytier") {
+                    matched_desc = true;
+                }
+            }
+        }
+
+        if matched_desc {
+            if let Some(id) = instance_id {
+                let _ = Command::new("pnputil.exe")
+                    .args(["/remove-device", &id])
+                    .creation_flags(0x08000000)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                removed = true;
+            }
+        }
+    }
+
+    if removed {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+#[cfg(not(windows))]
+pub fn cleanup_stale_wintun_adapters(_target_dev_names: Option<&[String]>) {}
+
 /// Stop lingering cores and the WinDivert kernel driver so its mapped .sys can
 /// be replaced without a reboot. Mirrors the installer's pre-install sweep.
 #[cfg(windows)]
@@ -1049,6 +1132,8 @@ fn release_runtime_locks() {
             .status();
     }
     std::thread::sleep(Duration::from_millis(300));
+
+    cleanup_stale_wintun_adapters(None);
 
     for name in ["WinDivert", "WinDivert14", "WinDivert22"] {
         let _ = Command::new("sc.exe")

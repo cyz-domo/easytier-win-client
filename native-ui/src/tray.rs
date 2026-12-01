@@ -88,6 +88,7 @@ fn build_menu() -> Option<TrayMenu> {
     let icon = TrayIconBuilder::new()
         .with_tooltip("EasyTier · 原生客户端")
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_icon(tray_icon())
         .build()
         .ok()?;
