@@ -13,7 +13,7 @@ on:
         type: string
       base_installer_tag:
         description: Tag of the latest full installer release for first-time users
-        default: 'native-v0.5.1'
+        default: 'native-v0.5.2'
         required: false
         type: string
 
@@ -83,7 +83,7 @@ jobs:
           version="${tag#native-v}"
           base_tag="${{ inputs.base_installer_tag }}"
           if [ -z "$base_tag" ]; then
-            base_tag="native-v0.5.1"
+            base_tag="native-v0.5.2"
           fi
 
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"

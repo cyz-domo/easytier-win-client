@@ -792,6 +792,24 @@ struct PublicPicker {
     query: String,
 }
 
+enum RemoteMsg {
+    Loaded(Result<service::RemoteConfigEdit, String>),
+    Saved(Result<service::RemoteConfigEdit, String>),
+}
+
+struct RemoteDialog {
+    host: String,
+    port_text: String,
+    candidate_ports: Vec<u16>,
+    loading: bool,
+    saving: bool,
+    error: Option<String>,
+    saved_msg: Option<String>,
+    orig: Option<service::RemoteConfigEdit>,
+    edit: Option<service::RemoteConfigEdit>,
+    rx: Option<std::sync::mpsc::Receiver<RemoteMsg>>,
+}
+
 struct App {
     tab: Tab,
     search: String,
@@ -815,6 +833,7 @@ struct App {
     console_level: String,
     new_dialog: Option<NewDialog>,
     public_picker: Option<PublicPicker>,
+    remote_dialog: Option<RemoteDialog>,
     confirm_delete: Option<(String, String)>,
     pending_active: Option<String>,
     peers: Vec<service::Peer>,
@@ -970,6 +989,7 @@ impl App {
             console_level: String::new(),
             new_dialog: None,
             public_picker: None,
+            remote_dialog: None,
             confirm_delete: None,
             pending_active: None,
             peers: Vec::new(),
@@ -1679,8 +1699,105 @@ impl App {
         let Some((id, _name)) = self.confirm_delete.take() else {
             return;
         };
+        // Prefer selecting the next network in the list (or previous if deleting
+        // the last item) rather than jumping back to the first item.
+        if let Some(idx) = self.instances.iter().position(|i| i.id == id) {
+            let next_id = self
+                .instances
+                .get(idx + 1)
+                .or_else(|| idx.checked_sub(1).and_then(|prev| self.instances.get(prev)))
+                .map(|i| i.id.clone());
+            self.pending_active = next_id;
+        }
         self.busy = Some("删除中…");
         let _ = self.actions.send(service::Action::Remove { id });
+    }
+
+    fn open_remote_dialog(&mut self, ctx: &egui::Context, host: String) {
+        let mut ports: Vec<u16> = Vec::new();
+        if let Some(inst) = self.active_instance() {
+            if inst.rpc_port > 0 {
+                ports.push(inst.rpc_port);
+            }
+        }
+        if !ports.contains(&15888) {
+            ports.push(15888);
+        }
+        for inst in &self.instances {
+            if inst.rpc_port > 0 && !ports.contains(&inst.rpc_port) {
+                ports.push(inst.rpc_port);
+            }
+        }
+        let default_port = ports.first().copied().unwrap_or(15888);
+        let auto_load = !host.trim().is_empty();
+        self.remote_dialog = Some(RemoteDialog {
+            host: host.trim().to_owned(),
+            port_text: default_port.to_string(),
+            candidate_ports: ports,
+            loading: false,
+            saving: false,
+            error: None,
+            saved_msg: None,
+            orig: None,
+            edit: None,
+            rx: None,
+        });
+        if auto_load {
+            self.start_remote_load(ctx, true);
+        }
+    }
+
+    fn start_remote_load(&mut self, ctx: &egui::Context, use_candidates: bool) {
+        let Some(dlg) = self.remote_dialog.as_mut() else {
+            return;
+        };
+        let host = dlg.host.trim().to_owned();
+        if host.is_empty() {
+            dlg.error = Some(i18n::t("请输入目标设备的虚拟 IP 地址", "Please enter target virtual IP").to_owned());
+            return;
+        }
+        let primary_port = dlg.port_text.trim().parse::<u16>().unwrap_or(15888);
+        let mut ports = vec![primary_port];
+        if use_candidates {
+            for &p in &dlg.candidate_ports {
+                if !ports.contains(&p) {
+                    ports.push(p);
+                }
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        dlg.loading = true;
+        dlg.saving = false;
+        dlg.error = None;
+        dlg.saved_msg = None;
+        dlg.rx = Some(rx);
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let res = service::remote_config_load(&host, &ports);
+            let _ = tx.send(RemoteMsg::Loaded(res));
+            repaint.request_repaint();
+        });
+    }
+
+    fn start_remote_save(&mut self, ctx: &egui::Context) {
+        let Some(dlg) = self.remote_dialog.as_mut() else {
+            return;
+        };
+        let (Some(orig), Some(edit)) = (dlg.orig.clone(), dlg.edit.clone()) else {
+            return;
+        };
+        let host = dlg.host.trim().to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        dlg.saving = true;
+        dlg.error = None;
+        dlg.saved_msg = None;
+        dlg.rx = Some(rx);
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let res = service::remote_config_patch(&host, &orig, &edit).map(|()| edit);
+            let _ = tx.send(RemoteMsg::Saved(res));
+            repaint.request_repaint();
+        });
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -2180,6 +2297,225 @@ impl App {
                 self.update_dialog = false;
             }
         }
+
+        if self.remote_dialog.is_some() {
+            let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let mut do_connect = false;
+            let mut do_save = false;
+            {
+                let dlg = self.remote_dialog.as_mut().expect("checked");
+                if let Some(rx) = &dlg.rx {
+                    if let Ok(msg) = rx.try_recv() {
+                        dlg.rx = None;
+                        match msg {
+                            RemoteMsg::Loaded(Ok(cfg)) => {
+                                dlg.loading = false;
+                                dlg.port_text = cfg.port.to_string();
+                                dlg.orig = Some(cfg.clone());
+                                dlg.edit = Some(cfg);
+                                dlg.error = None;
+                            }
+                            RemoteMsg::Loaded(Err(e)) => {
+                                dlg.loading = false;
+                                dlg.error = Some(e);
+                            }
+                            RemoteMsg::Saved(Ok(updated)) => {
+                                dlg.saving = false;
+                                dlg.orig = Some(updated.clone());
+                                dlg.edit = Some(updated);
+                                dlg.error = None;
+                                dlg.saved_msg = Some(
+                                    i18n::t("配置已下发并在远端生效", "Config pushed and applied remotely")
+                                        .to_owned(),
+                                );
+                            }
+                            RemoteMsg::Saved(Err(e)) => {
+                                dlg.saving = false;
+                                dlg.error = Some(e);
+                            }
+                        }
+                    }
+                }
+
+                modal_scrim(ctx, "scrim-remote-rpc");
+                egui::Window::new("##remote-rpc-dialog")
+                    .title_bar(false)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .order(egui::Order::Foreground)
+                    .frame(glass_window_frame())
+                    .show(ctx, |ui| {
+                        ui.set_width(520.0);
+                        let sub = if let Some(ed) = &dlg.edit {
+                            format!(
+                                "{} {} · RPC :{}",
+                                i18n::t("实例", "Instance"),
+                                truncate(&ed.instance_id, 18),
+                                ed.port
+                            )
+                        } else {
+                            i18n::t(
+                                "通过 EasyTier 虚拟网直接读取并修改远端节点配置",
+                                "Inspect and patch a remote peer's EasyTier config over virtual LAN",
+                            )
+                            .to_owned()
+                        };
+                        modal_header(
+                            ui,
+                            i18n::t("远程 RPC 配置", "Remote RPC Config"),
+                            &sub,
+                            &mut close,
+                        );
+
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(i18n::t("目标 IP", "Target IP")).size(FONT_SM).color(MUTED()));
+                            ui.add_sized(
+                                [155.0, FORM_ROW_H],
+                                egui::TextEdit::singleline(&mut dlg.host).hint_text("10.126.126.2"),
+                            );
+                            ui.label(RichText::new(i18n::t("端口", "Port")).size(FONT_SM).color(MUTED()));
+                            ui.add_sized(
+                                [68.0, FORM_ROW_H],
+                                egui::TextEdit::singleline(&mut dlg.port_text).hint_text("15888"),
+                            );
+                            if kit::button(
+                                ui,
+                                kit::Btn::new(if dlg.loading {
+                                    i18n::t("连接中…", "Loading…")
+                                } else {
+                                    i18n::t("连接读取", "Connect")
+                                })
+                                .kind(kit::BtnKind::Primary)
+                                .enabled(!dlg.loading && !dlg.saving)
+                                .height(FORM_ROW_H),
+                            )
+                            .clicked()
+                            {
+                                do_connect = true;
+                            }
+                            if dlg.loading || dlg.saving {
+                                ui.spinner();
+                            }
+                        });
+
+                        if let Some(err) = &dlg.error {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(err).size(FONT_SM).color(ERR()));
+                        }
+                        if let Some(ok_msg) = &dlg.saved_msg {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(ok_msg).size(FONT_SM).color(OK()));
+                        }
+
+                        if let Some(edit) = dlg.edit.as_mut() {
+                            ui.add_space(8.0);
+                            let max_h = (ctx.content_rect().height() - 250.0).clamp(180.0, 360.0);
+                            ScrollArea::vertical()
+                                .id_salt("remote-rpc-fields")
+                                .max_height(max_h)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    glass_section(ui, i18n::t("基础信息", "Basic"), |ui| {
+                                        text_row(
+                                            ui,
+                                            i18n::t("主机名", "Hostname"),
+                                            &mut edit.hostname,
+                                            "node-name",
+                                        );
+                                        ui.horizontal(|ui| {
+                                            form_label(ui, i18n::t("虚拟 IPv4", "Virtual IPv4"));
+                                            let w = (ui.available_width() - 80.0).max(120.0);
+                                            ui.add_sized(
+                                                [w, FORM_ROW_H],
+                                                egui::TextEdit::singleline(&mut edit.ipv4_addr)
+                                                    .hint_text("10.126.126.2"),
+                                            );
+                                            ui.label(RichText::new("/").size(FONT_BASE).color(DIM()));
+                                            ui.add_sized(
+                                                [52.0, FORM_ROW_H],
+                                                egui::DragValue::new(&mut edit.ipv4_len)
+                                                    .range(1..=32)
+                                                    .speed(1.0),
+                                            );
+                                        });
+                                    });
+                                    glass_section(ui, i18n::t("路由与出口", "Routes & Exit"), |ui| {
+                                        ui.label(
+                                            RichText::new(i18n::t("代理网络（子网代理）", "Proxy CIDRs"))
+                                                .size(FONT_SM)
+                                                .color(MUTED()),
+                                        );
+                                        string_list(ui, &mut edit.proxy_cidrs, "192.168.1.0/24");
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(i18n::t("出口节点", "Exit Nodes"))
+                                                .size(FONT_SM)
+                                                .color(MUTED()),
+                                        );
+                                        string_list(ui, &mut edit.exit_nodes, "10.126.126.1");
+                                    });
+                                    ui.label(
+                                        RichText::new(i18n::t(
+                                            "网络名称、密钥、监听器等字段仅支持在对应设备本机修改。",
+                                            "Network name, secret, and listeners can only be modified locally on that device.",
+                                        ))
+                                        .size(FONT_XS)
+                                        .color(DIM()),
+                                    );
+                                });
+                        }
+
+                        ui.add_space(10.0);
+                        let dirty = match (&dlg.orig, &dlg.edit) {
+                            (Some(o), Some(e)) => {
+                                o.hostname != e.hostname
+                                    || o.ipv4_addr != e.ipv4_addr
+                                    || o.ipv4_len != e.ipv4_len
+                                    || o.proxy_cidrs != e.proxy_cidrs
+                                    || o.exit_nodes != e.exit_nodes
+                            }
+                            _ => false,
+                        };
+                        ui.horizontal(|ui| {
+                            if kit::button(ui, kit::Btn::new(i18n::t("关闭", "Close")).width(72.0).height(30.0))
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let save_lbl = if dlg.saving {
+                                    i18n::t("下发中…", "Pushing…")
+                                } else if dirty {
+                                    i18n::t("保存并下发", "Save & Push")
+                                } else {
+                                    i18n::t("无修改", "No Changes")
+                                };
+                                if kit::button(
+                                    ui,
+                                    kit::Btn::new(save_lbl)
+                                        .kind(kit::BtnKind::Primary)
+                                        .width(110.0)
+                                        .height(30.0)
+                                        .enabled(dirty && !dlg.saving && !dlg.loading),
+                                )
+                                .clicked()
+                                {
+                                    do_save = true;
+                                }
+                            });
+                        });
+                    });
+            }
+            if close {
+                self.remote_dialog = None;
+            } else if do_connect {
+                self.start_remote_load(ctx, false);
+            } else if do_save {
+                self.start_remote_save(ctx);
+            }
+        }
     }
 
     fn display_ip(&self) -> String {
@@ -2218,7 +2554,14 @@ impl App {
                                 .iter()
                                 .any(|i| Some(i.id.as_str()) == self.active.as_deref())
                         {
-                            if let Some(first) = self.instances.first() {
+                            if let Some(pending) = self
+                                .pending_active
+                                .clone()
+                                .filter(|pid| self.instances.iter().any(|i| &i.id == pid))
+                            {
+                                self.pending_active = None;
+                                self.set_active(pending);
+                            } else if let Some(first) = self.instances.first() {
                                 let id = first.id.clone();
                                 self.set_active(id);
                             } else {
@@ -2293,7 +2636,7 @@ impl App {
                     if !result.ok && result.label == "保存配置" {
                         self.config_dirty = true;
                     }
-                    if !result.ok && result.label == "新建网络" {
+                    if !result.ok && (result.label == "新建网络" || result.label == "删除网络") {
                         self.pending_active = None;
                     }
                     if !result.ok && result.label == "内核更新" {
@@ -3965,6 +4308,13 @@ impl App {
             p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, line_soft()));
             if resp.clicked() {
                 self.selected_peer = Some(i);
+                if !peer.ip.is_empty() && !is_public_peer(peer) {
+                    let ip = peer.ip.split('/').next().unwrap_or("").trim().to_owned();
+                    if !ip.is_empty() {
+                        let ctx = ui.ctx().clone();
+                        self.open_remote_dialog(&ctx, ip);
+                    }
+                }
             }
             if !peer.hostname.is_empty()
                 && (peer.hostname.chars().count() > 16
@@ -4137,6 +4487,32 @@ impl App {
         ui.put(box_r, egui::TextEdit::singleline(&mut self.peer_query).hint_text(i18n::t("搜索成员 / IP / 节点 ID", "Search peers / IP / ID")));
         self.public_peer_toggle(ui, box_r.left() - 10.0, head.center().y);
         self.peer_cols_toggle(ui, nx + nw + 10.0, head.center().y);
+        let remote_lbl = i18n::t("远程配置", "Remote RPC");
+        let remote_w = text_w(remote_lbl, FONT_SM) + 28.0;
+        let remote_x = nx + nw + 10.0 + text_w(i18n::t("显示列", "Columns"), FONT_SM) + 34.0;
+        let remote_r = Rect::from_min_size(
+            Pos2::new(remote_x, head.center().y - CONTROL_H_SM / 2.0),
+            Vec2::new(remote_w, CONTROL_H_SM),
+        );
+        if kit::button_at(
+            ui,
+            ui.make_persistent_id("peers-remote-rpc"),
+            remote_r,
+            kit::Btn::new(remote_lbl)
+                .kind(kit::BtnKind::Ghost)
+                .icon(icons::Icon::Sliders)
+                .width(remote_w)
+                .height(CONTROL_H_SM)
+                .tip(i18n::t(
+                    "通过远程 RPC 读取并编辑其他节点的配置（也可直接点击下方成员行）",
+                    "Edit a remote peer's config over RPC (or click any peer row below)",
+                )),
+        )
+        .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            self.open_remote_dialog(&ctx, String::new());
+        }
 
         if self.show_peer_cols {
             self.peer_cols_panel(ui);
@@ -7657,6 +8033,7 @@ fn windows_main() -> eframe::Result<()> {
     let Some(gate) = gate::claim_ui() else {
         return Ok(());
     };
+    gate::enable_dpi_awareness();
     gate::spawn_tray_helper();
     eframe::run_native(
         "EasyTier Native",
@@ -7665,18 +8042,82 @@ fn windows_main() -> eframe::Result<()> {
     )
 }
 
+/// Returns `(inner_size, outer_position, min_inner_size)` centered inside the
+/// primary Windows work area (excluding the taskbar) so launching or restoring
+/// from the system tray never pushes the bottom of the window behind the taskbar.
+#[cfg(windows)]
+fn initial_window_geometry() -> ([f32; 2], Option<[f32; 2]>, [f32; 2]) {
+    #[repr(C)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(
+            ui_action: u32,
+            ui_param: u32,
+            pv_param: *mut WinRect,
+            f_win_ini: u32,
+        ) -> i32;
+        fn GetDpiForSystem() -> u32;
+    }
+    const SPI_GETWORKAREA: u32 = 0x0030;
+
+    let mut rect = WinRect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect, 0) } != 0;
+    if !ok || rect.right <= rect.left || rect.bottom <= rect.top {
+        return ([1120.0, 740.0], None, [960.0, 620.0]);
+    }
+    let dpi = unsafe { GetDpiForSystem() }.max(96) as f32;
+    let scale = dpi / 96.0;
+    let work_x = rect.left as f32 / scale;
+    let work_y = rect.top as f32 / scale;
+    let work_w = (rect.right - rect.left) as f32 / scale;
+    let work_h = (rect.bottom - rect.top) as f32 / scale;
+
+    // Reserve space for the Windows title bar (~36px) and subtle margin so the
+    // bottom edge stays cleanly above the taskbar even on 1080p @ 150% displays.
+    let frame_h = 38.0;
+    let inner_w = 1120.0_f32.min((work_w - 32.0).max(860.0));
+    let inner_h = 740.0_f32.min((work_h - frame_h - 24.0).max(540.0));
+    let min_w = 960.0_f32.min(inner_w);
+    let min_h = 620.0_f32.min(inner_h);
+
+    let pos_x = work_x + ((work_w - inner_w) * 0.5).max(0.0);
+    let pos_y = work_y + ((work_h - (inner_h + frame_h)) * 0.5).max(6.0);
+    ([inner_w, inner_h], Some([pos_x, pos_y]), [min_w, min_h])
+}
+
+#[cfg(not(windows))]
+fn initial_window_geometry() -> ([f32; 2], Option<[f32; 2]>, [f32; 2]) {
+    ([1120.0, 740.0], None, [960.0, 620.0])
+}
+
 fn native_options() -> eframe::NativeOptions {
     let (icon_w, icon_h, icon_rgba) = app_icon();
+    let (inner, pos, min_inner) = initial_window_geometry();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(inner)
+        .with_min_inner_size(min_inner)
+        .with_title("EasyTier · 原生客户端")
+        .with_icon(egui::IconData {
+            rgba: icon_rgba,
+            width: icon_w,
+            height: icon_h,
+        });
+    if let Some(p) = pos {
+        viewport = viewport.with_position(p);
+    }
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1120.0, 760.0])
-            .with_min_inner_size([960.0, 640.0])
-            .with_title("EasyTier · 原生客户端")
-            .with_icon(egui::IconData {
-                rgba: icon_rgba,
-                width: icon_w,
-                height: icon_h,
-            }),
+        viewport,
         ..Default::default()
     }
 }

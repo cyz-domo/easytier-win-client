@@ -1324,3 +1324,158 @@ pub fn format_speed(mb_per_s: f32) -> String {
         format!("{:.1} KB/s", mb_per_s * 1024.0)
     }
 }
+
+#[derive(Clone, Debug, Default)]
+pub struct RemoteConfigEdit {
+    pub instance_id: String,
+    pub port: u16,
+    pub hostname: String,
+    pub ipv4_addr: String,
+    pub ipv4_len: u8,
+    pub proxy_cidrs: Vec<String>,
+    pub exit_nodes: Vec<String>,
+}
+
+pub fn remote_config_load(host: &str, ports: &[u16]) -> Result<RemoteConfigEdit, String> {
+    let mut last_err = String::new();
+    let mut found: Option<(String, String, u16)> = None;
+    for &port in ports {
+        let resp = pipe_request(
+            "remote_config_discover",
+            &json!({ "host": host, "port": port, "virtual_ip": host }),
+        );
+        match resp {
+            Ok(v) => {
+                let id = text_field(&v, "instance_id");
+                let hostname = text_field(&v, "hostname");
+                if !id.is_empty() {
+                    found = Some((id, hostname, port));
+                    break;
+                }
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+    let Some((instance_id, disc_host, port)) = found else {
+        if last_err.is_empty() {
+            return Err("未能通过已知 RPC 端口连接到目标设备".to_owned());
+        }
+        return Err(last_err);
+    };
+
+    let raw = pipe_request(
+        "remote_config_load",
+        &json!({ "host": host, "port": port, "instance_id": instance_id }),
+    )?;
+    let cfg = raw.get("config").unwrap_or(&raw);
+    let ipv4_raw = text_field(cfg, "virtual_ipv4");
+    let (ipv4_addr, ipv4_len) = match ipv4_raw.split_once('/') {
+        Some((a, l)) => (a.trim().to_owned(), l.trim().parse::<u8>().unwrap_or(24)),
+        None => (ipv4_raw.trim().to_owned(), 24),
+    };
+    let hostname = {
+        let h = text_field(cfg, "hostname");
+        if h.is_empty() { disc_host } else { h }
+    };
+    let to_str_list = |key: &str| -> Vec<String> {
+        cfg.get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    Ok(RemoteConfigEdit {
+        instance_id,
+        port,
+        hostname,
+        ipv4_addr,
+        ipv4_len,
+        proxy_cidrs: to_str_list("proxy_cidrs"),
+        exit_nodes: to_str_list("exit_nodes"),
+    })
+}
+
+fn parse_ipv4_u32(ip: &str) -> Result<u32, String> {
+    let clean = ip.split('/').next().unwrap_or("").trim();
+    let addr: std::net::Ipv4Addr = clean
+        .parse()
+        .map_err(|_| format!("虚拟 IPv4 格式不正确：{ip}"))?;
+    Ok(u32::from(addr))
+}
+
+pub fn remote_config_patch(
+    host: &str,
+    orig: &RemoteConfigEdit,
+    edited: &RemoteConfigEdit,
+) -> Result<(), String> {
+    let mut patch = serde_json::Map::new();
+    if edited.hostname != orig.hostname {
+        patch.insert("hostname".to_owned(), Value::String(edited.hostname.clone()));
+    }
+    if edited.ipv4_addr != orig.ipv4_addr || edited.ipv4_len != orig.ipv4_len {
+        let addr_u32 = parse_ipv4_u32(&edited.ipv4_addr)?;
+        patch.insert(
+            "ipv4".to_owned(),
+            json!({
+                "address": { "addr": addr_u32 },
+                "network_length": edited.ipv4_len,
+            }),
+        );
+    }
+    let clean_vec = |xs: &[String]| -> Vec<String> {
+        xs.iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let orig_proxies = clean_vec(&orig.proxy_cidrs);
+    let new_proxies = clean_vec(&edited.proxy_cidrs);
+    if new_proxies != orig_proxies {
+        let mut ops = vec![json!({ "action": 2 })];
+        for cidr in &new_proxies {
+            let (ip, len) = match cidr.split_once('/') {
+                Some((a, l)) => (a.trim(), l.trim().parse::<u8>().unwrap_or(24)),
+                None => (cidr.as_str(), 24),
+            };
+            let addr_u32 = parse_ipv4_u32(ip)?;
+            ops.push(json!({
+                "action": 0,
+                "cidr": { "address": { "addr": addr_u32 }, "network_length": len },
+            }));
+        }
+        patch.insert("proxy_networks".to_owned(), Value::Array(ops));
+    }
+    let orig_exits = clean_vec(&orig.exit_nodes);
+    let new_exits = clean_vec(&edited.exit_nodes);
+    if new_exits != orig_exits {
+        let mut ops = vec![json!({ "action": 2 })];
+        for node in &new_exits {
+            let addr_u32 = parse_ipv4_u32(node)?;
+            ops.push(json!({
+                "action": 0,
+                "node": { "addr": { "Ipv4": addr_u32 } },
+            }));
+        }
+        patch.insert("exit_nodes".to_owned(), Value::Array(ops));
+    }
+    if patch.is_empty() {
+        return Ok(());
+    }
+    pipe_request(
+        "remote_config_patch",
+        &json!({
+            "host": host,
+            "port": edited.port,
+            "instance_id": edited.instance_id,
+            "patch": Value::Object(patch),
+        }),
+    )?;
+    Ok(())
+}

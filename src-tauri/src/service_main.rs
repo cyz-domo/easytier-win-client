@@ -2,9 +2,8 @@
 mod config_store;
 mod ipc;
 mod kernel_updater;
-// NOTE: intentionally NOT compiling `remote_rpc` here — the service never
-// issues remote RPC calls, and skipping the easytier stack keeps this binary
-// (and its memory footprint) small.
+#[cfg(feature = "remote-rpc")]
+mod remote_rpc;
 mod portal_args;
 mod runtime_manager;
 
@@ -32,6 +31,23 @@ mod windows_service {
     const SERVICE_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
     const SERVICE_LOG_BACKUPS: u32 = 4;
     type ServiceLogger = Arc<Mutex<RotatingLog>>;
+
+    #[cfg(feature = "remote-rpc")]
+    fn rpc_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+        static RT: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+            std::sync::OnceLock::new();
+        let res = RT.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .map_err(|e| format!("init async runtime failed: {e}"))
+        });
+        match res {
+            Ok(rt) => Ok(rt),
+            Err(e) => Err(e.clone()),
+        }
+    }
 
     struct RotatingLog {
         path: PathBuf,
@@ -965,6 +981,90 @@ mod windows_service {
                         Err(("operation_timeout", "CLI 查询超时".into()))
                     }
                 }
+            }
+            #[cfg(feature = "remote-rpc")]
+            "remote_config_discover" => {
+                let host = req
+                    .payload
+                    .get("host")
+                    .and_then(|v| v.as_str())
+                    .ok_or(("invalid_request", "missing host".into()))?
+                    .to_owned();
+                let port = req
+                    .payload
+                    .get("port")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|p| u16::try_from(p).ok())
+                    .ok_or(("invalid_request", "invalid port".into()))?;
+                let virtual_ip = req
+                    .payload
+                    .get("virtual_ip")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&host)
+                    .to_owned();
+                let rt = rpc_runtime().map_err(|e| ("operation_failed", e))?;
+                let info = rt
+                    .block_on(remote_rpc::discover_remote_instance(&host, port, &virtual_ip))
+                    .map_err(|e| ("operation_failed", e))?;
+                serde_json::to_value(info).map_err(|e| ("invalid_response", e.to_string()))
+            }
+            #[cfg(feature = "remote-rpc")]
+            "remote_config_load" => {
+                let host = req
+                    .payload
+                    .get("host")
+                    .and_then(|v| v.as_str())
+                    .ok_or(("invalid_request", "missing host".into()))?
+                    .to_owned();
+                let port = req
+                    .payload
+                    .get("port")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|p| u16::try_from(p).ok())
+                    .ok_or(("invalid_request", "invalid port".into()))?;
+                let instance_id = req
+                    .payload
+                    .get("instance_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or(("invalid_request", "missing instance_id".into()))?
+                    .to_owned();
+                let rt = rpc_runtime().map_err(|e| ("operation_failed", e))?;
+                rt.block_on(remote_rpc::load_remote_config(&host, port, &instance_id))
+                    .map_err(|e| ("operation_failed", e))
+            }
+            #[cfg(feature = "remote-rpc")]
+            "remote_config_patch" => {
+                let host = req
+                    .payload
+                    .get("host")
+                    .and_then(|v| v.as_str())
+                    .ok_or(("invalid_request", "missing host".into()))?
+                    .to_owned();
+                let port = req
+                    .payload
+                    .get("port")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|p| u16::try_from(p).ok())
+                    .ok_or(("invalid_request", "invalid port".into()))?;
+                let instance_id = req
+                    .payload
+                    .get("instance_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or(("invalid_request", "missing instance_id".into()))?
+                    .to_owned();
+                let patch = req
+                    .payload
+                    .get("patch")
+                    .cloned()
+                    .ok_or(("invalid_request", "missing patch".into()))?;
+                let rt = rpc_runtime().map_err(|e| ("operation_failed", e))?;
+                rt.block_on(remote_rpc::patch_remote_config(
+                    &host,
+                    port,
+                    &instance_id,
+                    patch,
+                ))
+                .map_err(|e| ("operation_failed", e))
             }
             "get_task_status" => {
                 let id = req
