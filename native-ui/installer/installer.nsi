@@ -43,6 +43,9 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "EasyTier"
 !define MUI_UNICON "${ICON}"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN "$INSTDIR\easytier-native-ui.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 EasyTier 原生客户端"
+!insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -165,6 +168,19 @@ Function InstallService
   Pop $0
   ${If} $0 = 0
     nsExec::ExecToLog 'sc.exe description EasyTierService "EasyTier background service"'
+    ; Grant the interactive user permission to query & start EasyTierService so
+    ; the non-elevated UI can auto-start the service if it ever stops.
+    FileOpen $1 "$PLUGINSDIR\grant-start.ps1" w
+    FileWrite $1 "$$sddl = (sc.exe sdshow EasyTierService | Out-String).Trim()$\r$\n"
+    FileWrite $1 "$$ace = '(A;;RPLCLO;;;$R8)'$\r$\n"
+    FileWrite $1 "if ($$sddl -and -not $$sddl.Contains($$ace)) {$\r$\n"
+    FileWrite $1 "  if ($$sddl -match '^D:(.+?)(S:.*)?$$') {$\r$\n"
+    FileWrite $1 "    $$new = 'D:' + $$Matches[1] + $$ace + $$Matches[2]$\r$\n"
+    FileWrite $1 "    sc.exe sdset EasyTierService $$new | Out-Null$\r$\n"
+    FileWrite $1 "  }$\r$\n"
+    FileWrite $1 "}$\r$\n"
+    FileClose $1
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\grant-start.ps1"'
     nsExec::ExecToLog 'sc.exe start EasyTierService'
     Pop $0
     ${If} $0 = 0
@@ -215,6 +231,7 @@ Section "EasyTier Native Client" SecMain
   CreateDirectory "$SMPROGRAMS\EasyTier"
   CreateShortcut "$SMPROGRAMS\EasyTier\EasyTier.lnk" "$INSTDIR\easytier-native-ui.exe"
   CreateShortcut "$SMPROGRAMS\EasyTier\卸载 EasyTier.lnk" "$INSTDIR\uninstall.exe"
+  CreateShortcut "$DESKTOP\EasyTier.lnk" "$INSTDIR\easytier-native-ui.exe"
 
   Call InstallService
 SectionEnd
@@ -250,6 +267,7 @@ Section "Uninstall"
   DeleteRegKey HKLM "Software\EasyTierNative"
 
   SetShellVarContext all
+  Delete "$DESKTOP\EasyTier.lnk"
   Delete "$SMPROGRAMS\EasyTier\EasyTier.lnk"
   Delete "$SMPROGRAMS\EasyTier\卸载 EasyTier.lnk"
   RMDir "$SMPROGRAMS\EasyTier"

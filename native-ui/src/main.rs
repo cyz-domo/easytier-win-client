@@ -8118,6 +8118,7 @@ fn native_options() -> eframe::NativeOptions {
     }
     eframe::NativeOptions {
         viewport,
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     }
 }
