@@ -103,7 +103,7 @@ enum UpdatePhase {
 enum UpdateMsg {
     Checked(Result<Option<updater::Offer>, String>),
     Progress(u64, u64),
-    Downloaded(Result<std::path::PathBuf, String>),
+    Downloaded(Result<updater::StagedUpdate, String>),
 }
 
 enum BackupMsg {
@@ -885,7 +885,7 @@ struct App {
     update_offer: Option<updater::Offer>,
     update_phase: UpdatePhase,
     update_progress: (u64, u64),
-    update_file: Option<std::path::PathBuf>,
+    update_file: Option<updater::StagedUpdate>,
     update_error: Option<String>,
     update_dialog: bool,
     update_manual: bool,
@@ -2215,15 +2215,35 @@ impl App {
                             );
                         } else if ready {
                             ui.label(
-                                RichText::new("更新包已下载并通过 SHA-256 校验，重启客户端即可完成安装。")
-                                    .size(FONT_SM)
-                                    .color(OK()),
+                                RichText::new(if offer.service.is_some() {
+                                    i18n::t(
+                                        "更新包（含后台服务）已下载并通过 SHA-256 校验，重启客户端即可完成安装。",
+                                        "Update (including background service) verified via SHA-256; restart to apply.",
+                                    )
+                                } else {
+                                    i18n::t(
+                                        "更新包已下载并通过 SHA-256 校验，重启客户端即可完成安装。",
+                                        "Update verified via SHA-256; restart client to finish installing.",
+                                    )
+                                })
+                                .size(FONT_SM)
+                                .color(OK()),
                             );
                         } else {
                             ui.label(
-                                RichText::new("下载后需要管理员授权才能替换安装目录中的程序；正在运行的网络不会中断。")
-                                    .size(FONT_SM)
-                                    .color(MUTED()),
+                                RichText::new(if offer.service.is_some() {
+                                    i18n::t(
+                                        "本次更新同时包含后台服务升级，需要管理员授权，替换期间组网将短暂重连约 2 秒。",
+                                        "Includes a background service update (requires elevation); active networks will briefly reconnect (~2s).",
+                                    )
+                                } else {
+                                    i18n::t(
+                                        "下载后需要管理员授权才能替换安装目录中的程序；正在运行的网络不会中断。",
+                                        "Requires administrator elevation to replace the binary; active networks stay connected.",
+                                    )
+                                })
+                                .size(FONT_SM)
+                                .color(MUTED()),
                             );
                         }
                         if let Some(err) = &self.update_error {
@@ -8017,7 +8037,12 @@ fn windows_main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(idx) = args.iter().position(|arg| arg == "--apply-update") {
         if let Some(target) = args.get(idx + 1) {
-            std::process::exit(updater::run_apply(std::path::Path::new(target)));
+            let service_arg = args
+                .iter()
+                .position(|arg| arg == "--apply-service")
+                .and_then(|i| args.get(i + 1))
+                .map(std::path::Path::new);
+            std::process::exit(updater::run_apply(std::path::Path::new(target), service_arg));
         }
         std::process::exit(2);
     }

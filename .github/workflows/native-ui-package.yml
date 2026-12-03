@@ -90,8 +90,9 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-artifacts | Out-Null
-          # Single-file updater payload consumed by the in-app updater.
+          # Single-file updater payloads consumed by the in-app updater.
           Copy-Item "native-ui/target/${{ matrix.target }}/release/easytier-native-ui.exe" "dist-artifacts/easytier-native-ui-${{ matrix.arch }}.exe" -Force
+          Copy-Item "src-tauri/target/${{ matrix.target }}/release/easytier-service.exe" "dist-artifacts/easytier-service-${{ matrix.arch }}.exe" -Force
           $bundle = 'easytier-native-ui_${{ matrix.arch }}_portable'
           New-Item -ItemType Directory -Force -Path "$bundle/core" | Out-Null
           Copy-Item "native-ui/target/${{ matrix.target }}/release/easytier-native-ui.exe" "$bundle/easytier-native-ui.exe"
@@ -158,6 +159,17 @@ jobs:
               if [ "$first" -eq 0 ]; then printf ',\n'; fi
               first=0
               printf '    "%s": {"file": "easytier-native-ui-%s.exe", "url": "%s/easytier-native-ui-%s.exe", "sha256": "%s", "size": %s}' "$arch" "$arch" "$base" "$arch" "$sha" "$size"
+            done
+            printf '\n  },\n  "service_assets": {\n'
+            first=1
+            for arch in x64 arm64; do
+              f="artifacts/easytier-native-ui-package-${arch}/easytier-service-${arch}.exe"
+              [ -f "$f" ] || continue
+              sha=$(sha256sum "$f" | cut -d' ' -f1)
+              size=$(stat -c%s "$f")
+              if [ "$first" -eq 0 ]; then printf ',\n'; fi
+              first=0
+              printf '    "%s": {"file": "easytier-service-%s.exe", "url": "%s/easytier-service-%s.exe", "sha256": "%s", "size": %s}' "$arch" "$arch" "$base" "$arch" "$sha" "$size"
             done
             printf '\n  }\n}\n'
           } > "$manifest"

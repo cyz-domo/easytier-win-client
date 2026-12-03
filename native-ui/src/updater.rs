@@ -22,6 +22,13 @@ pub const ARCH: &str = if cfg!(target_arch = "aarch64") {
 };
 
 #[derive(Clone, Debug)]
+pub struct ServiceAsset {
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug)]
 pub struct Offer {
     pub version: String,
     pub tag: String,
@@ -29,8 +36,17 @@ pub struct Offer {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+    /// Present only when the release ships a newer `easytier-service.exe` whose
+    /// SHA-256 differs from the locally installed binary.
+    pub service: Option<ServiceAsset>,
     /// Proxy that actually reached GitHub, reused for the download.
     pub proxy: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct StagedUpdate {
+    pub ui_exe: PathBuf,
+    pub service_exe: Option<PathBuf>,
 }
 
 pub fn current_version() -> &'static str {
@@ -103,6 +119,42 @@ pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("更新清单缺少有效的 SHA-256 校验值".to_owned());
     }
+
+    // Only include the service binary when the release provides `service_assets`
+    // AND the local `easytier-service.exe` exists with a different SHA-256.
+    let service = manifest
+        .get("service_assets")
+        .and_then(|assets| assets.get(ARCH))
+        .and_then(|sa| {
+            let s_url = text(sa, "url");
+            let s_sha = text(sa, "sha256").to_lowercase();
+            let s_size = sa.get("size").and_then(Value::as_u64).unwrap_or(0);
+            if s_url.is_empty()
+                || s_sha.len() != 64
+                || !s_sha.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let local_svc = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("easytier-service.exe")));
+            if let Some(local_path) = local_svc {
+                if local_path.exists() {
+                    if let Ok(local_sha) = sha256_file(&local_path) {
+                        if local_sha == s_sha {
+                            return None;
+                        }
+                    }
+                    return Some(ServiceAsset {
+                        url: s_url,
+                        sha256: s_sha,
+                        size: s_size,
+                    });
+                }
+            }
+            None
+        });
+
     Ok(Some(Offer {
         version,
         tag: if tag.is_empty() {
@@ -114,8 +166,23 @@ pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
         url,
         sha256,
         size: asset.get("size").and_then(Value::as_u64).unwrap_or(0),
+        service,
         proxy,
     }))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Direct GitHub is unreachable on most mainland networks, so a direct check
@@ -131,23 +198,25 @@ fn resolve_proxy(proxy: &str) -> String {
     }
 }
 
-pub fn download(
-    offer: &Offer,
-    mut progress: impl FnMut(u64, u64),
-) -> Result<PathBuf, String> {
-    let dir = updates_dir()?;
-    let final_path = dir.join(format!("easytier-native-ui-{}-{}.exe", ARCH, offer.version));
-    let part_path = dir.join(format!("easytier-native-ui-{}-{}.part", ARCH, offer.version));
-    let agent = settings::build_download_agent(&offer.proxy)?;
+fn download_one(
+    agent: &ureq::Agent,
+    proxy: &str,
+    url: &str,
+    expected_sha: &str,
+    final_path: &Path,
+    part_path: &Path,
+    base_done: u64,
+    grand_total: u64,
+    progress: &mut impl FnMut(u64, u64),
+) -> Result<u64, String> {
     let resp = agent
-        .get(&settings::build_url(&offer.proxy, &offer.url))
+        .get(&settings::build_url(proxy, url))
         .set("User-Agent", "easytier-native-client")
         .call()
         .map_err(|e| format!("下载更新失败：{e}"))?;
-    let total = offer.size;
     let mut reader = resp.into_reader();
     let mut file =
-        std::fs::File::create(&part_path).map_err(|e| format!("写入更新文件失败：{e}"))?;
+        std::fs::File::create(part_path).map_err(|e| format!("写入更新文件失败：{e}"))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut done: u64 = 0;
@@ -162,22 +231,69 @@ pub fn download(
         file.write_all(&buf[..n])
             .map_err(|e| format!("写入更新文件失败：{e}"))?;
         done += n as u64;
-        progress(done, total.max(done));
+        let cur = base_done + done;
+        progress(cur, grand_total.max(cur));
     }
     file.flush().map_err(|e| format!("写入更新文件失败：{e}"))?;
     drop(file);
-    if offer.sha256.len() != 64 || !offer.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-        let _ = std::fs::remove_file(&part_path);
+    if expected_sha.len() != 64 || !expected_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        let _ = std::fs::remove_file(part_path);
         return Err("更新包缺少有效的 SHA-256 校验值".to_owned());
     }
     let digest = format!("{:x}", hasher.finalize());
-    if digest != offer.sha256 {
-        let _ = std::fs::remove_file(&part_path);
+    if digest != expected_sha {
+        let _ = std::fs::remove_file(part_path);
         return Err("更新包校验失败（SHA-256 不匹配），请重试".to_owned());
     }
-    let _ = std::fs::remove_file(&final_path);
-    std::fs::rename(&part_path, &final_path).map_err(|e| format!("保存更新文件失败：{e}"))?;
-    Ok(final_path)
+    let _ = std::fs::remove_file(final_path);
+    std::fs::rename(part_path, final_path).map_err(|e| format!("保存更新文件失败：{e}"))?;
+    Ok(done)
+}
+
+pub fn download(
+    offer: &Offer,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<StagedUpdate, String> {
+    let dir = updates_dir()?;
+    let ui_final = dir.join(format!("easytier-native-ui-{}-{}.exe", ARCH, offer.version));
+    let ui_part = dir.join(format!("easytier-native-ui-{}-{}.part", ARCH, offer.version));
+    let agent = settings::build_download_agent(&offer.proxy)?;
+    let grand_total = offer.size + offer.service.as_ref().map(|s| s.size).unwrap_or(0);
+    let ui_done = download_one(
+        &agent,
+        &offer.proxy,
+        &offer.url,
+        &offer.sha256,
+        &ui_final,
+        &ui_part,
+        0,
+        grand_total,
+        &mut progress,
+    )?;
+
+    let service_exe = if let Some(svc) = &offer.service {
+        let svc_final = dir.join(format!("easytier-service-{}-{}.exe", ARCH, offer.version));
+        let svc_part = dir.join(format!("easytier-service-{}-{}.part", ARCH, offer.version));
+        download_one(
+            &agent,
+            &offer.proxy,
+            &svc.url,
+            &svc.sha256,
+            &svc_final,
+            &svc_part,
+            ui_done,
+            grand_total,
+            &mut progress,
+        )?;
+        Some(svc_final)
+    } else {
+        None
+    };
+
+    Ok(StagedUpdate {
+        ui_exe: ui_final,
+        service_exe,
+    })
 }
 
 pub fn updates_dir() -> Result<PathBuf, String> {
@@ -189,12 +305,20 @@ pub fn updates_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Starts the downloaded exe elevated; it swaps the running program in place.
+/// Starts the downloaded exe elevated; it swaps the running program (and
+/// optionally `easytier-service.exe`) in place.
 #[cfg(windows)]
-pub fn apply(new_exe: &Path) -> Result<(), String> {
+pub fn apply(staged: &StagedUpdate) -> Result<(), String> {
     let target = std::env::current_exe().map_err(|e| format!("获取当前程序路径失败：{e}"))?;
-    let args = format!("--apply-update \"{}\"", target.display());
-    let code = shell_execute_runas(new_exe, &args)?;
+    let args = match &staged.service_exe {
+        Some(svc) => format!(
+            "--apply-update \"{}\" --apply-service \"{}\"",
+            target.display(),
+            svc.display()
+        ),
+        None => format!("--apply-update \"{}\"", target.display()),
+    };
+    let code = shell_execute_runas(&staged.ui_exe, &args)?;
     if code <= 32 {
         return Err("已取消管理员授权，更新未执行".to_owned());
     }
@@ -202,7 +326,7 @@ pub fn apply(new_exe: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn apply(_new_exe: &Path) -> Result<(), String> {
+pub fn apply(_staged: &StagedUpdate) -> Result<(), String> {
     Err("当前平台不支持自动更新".to_owned())
 }
 
@@ -243,9 +367,10 @@ fn shell_execute_runas(exe: &Path, args: &str) -> Result<isize, String> {
 }
 
 /// Runs inside the freshly downloaded exe (`--apply-update <target>`): asks the
-/// old UI and tray helper to quit, then swaps the binary once the image lock
-/// is released and relaunches it at normal integrity.
-pub fn run_apply(target: &Path) -> i32 {
+/// old UI and tray helper to quit, swaps the UI binary (and optionally
+/// `easytier-service.exe` if `--apply-service` was passed), then relaunches the
+/// UI at normal integrity.
+pub fn run_apply(target: &Path, staged_service: Option<&Path>) -> i32 {
     let Ok(new_exe) = std::env::current_exe() else {
         return 2;
     };
@@ -275,7 +400,7 @@ pub fn run_apply(target: &Path) -> i32 {
     loop {
         match try_replace(target, &new_exe) {
             Ok(()) => {
-                log("replaced".to_owned());
+                log("replaced ui".to_owned());
                 break;
             }
             Err(e) => {
@@ -290,12 +415,81 @@ pub fn run_apply(target: &Path) -> i32 {
             }
         }
     }
+
+    #[cfg(windows)]
+    if let Some(new_svc) = staged_service {
+        if let Some(dir) = target.parent() {
+            let target_svc = dir.join("easytier-service.exe");
+            if target_svc.exists() && new_svc.exists() {
+                log(format!("updating service: {}", target_svc.display()));
+                apply_service_binary(&target_svc, new_svc, &log);
+                let _ = std::fs::remove_file(new_svc);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = staged_service;
+
     // explorer runs at medium integrity, so the relaunched UI is not elevated.
     let _ = std::process::Command::new("explorer.exe")
         .arg(target)
         .spawn();
     log("relaunched".to_owned());
     0
+}
+
+#[cfg(windows)]
+fn apply_service_binary(target_svc: &Path, new_svc: &Path, log: &impl Fn(String)) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let _ = Command::new("sc.exe")
+        .args(["stop", "EasyTierService"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let stop_deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < stop_deadline {
+        if let Ok(out) = Command::new("sc.exe")
+            .args(["query", "EasyTierService"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+            if text.contains("STOPPED") {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    let replace_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match try_replace(target_svc, new_svc) {
+            Ok(()) => {
+                log("replaced service".to_owned());
+                break;
+            }
+            Err(e) => {
+                if Instant::now() >= replace_deadline {
+                    log(format!("replace service failed: {e}"));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+    }
+
+    let _ = Command::new("sc.exe")
+        .args(["start", "EasyTierService"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    log("restarted service".to_owned());
 }
 
 #[cfg(windows)]
