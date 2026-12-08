@@ -203,44 +203,136 @@ fn download_one(
     proxy: &str,
     url: &str,
     expected_sha: &str,
+    expected_size: u64,
     final_path: &Path,
     part_path: &Path,
     base_done: u64,
     grand_total: u64,
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<u64, String> {
-    let resp = agent
-        .get(&settings::build_url(proxy, url))
-        .set("User-Agent", "easytier-native-client")
-        .call()
-        .map_err(|e| format!("下载更新失败：{e}"))?;
-    let mut reader = resp.into_reader();
-    let mut file =
-        std::fs::File::create(part_path).map_err(|e| format!("写入更新文件失败：{e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut done: u64 = 0;
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| format!("下载更新失败：{e}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        file.write_all(&buf[..n])
-            .map_err(|e| format!("写入更新文件失败：{e}"))?;
-        done += n as u64;
-        let cur = base_done + done;
-        progress(cur, grand_total.max(cur));
-    }
-    file.flush().map_err(|e| format!("写入更新文件失败：{e}"))?;
-    drop(file);
     if expected_sha.len() != 64 || !expected_sha.chars().all(|c| c.is_ascii_hexdigit()) {
         let _ = std::fs::remove_file(part_path);
         return Err("更新包缺少有效的 SHA-256 校验值".to_owned());
     }
-    let digest = format!("{:x}", hasher.finalize());
+
+    let req_url = settings::build_url(proxy, url);
+    const MAX_ATTEMPTS: usize = 4;
+    let mut done: u64 = 0;
+
+    for attempt in 1..=MAX_ATTEMPTS {
+        let mut resume_from = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
+        if expected_size > 0 && resume_from > expected_size {
+            let _ = std::fs::remove_file(part_path);
+            resume_from = 0;
+        }
+        // Already downloaded full size in previous run? Verify hash before re-downloading.
+        if expected_size > 0 && resume_from == expected_size {
+            if let Ok(digest) = sha256_file(part_path) {
+                if digest == expected_sha {
+                    done = resume_from;
+                    let cur = base_done + done;
+                    progress(cur, grand_total.max(cur));
+                    break;
+                }
+            }
+            let _ = std::fs::remove_file(part_path);
+            resume_from = 0;
+        }
+
+        let mut req = agent.get(&req_url).set("User-Agent", "easytier-native-client");
+        if resume_from > 0 {
+            req = req.set("Range", &format!("bytes={resume_from}-"));
+        }
+
+        let resp = match req.call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(416, _)) => {
+                let _ = std::fs::remove_file(part_path);
+                if attempt < MAX_ATTEMPTS {
+                    continue;
+                }
+                return Err("下载更新失败：断点范围无效（HTTP 416），请重试".to_owned());
+            }
+            Err(e) => {
+                if attempt < MAX_ATTEMPTS {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    continue;
+                }
+                return Err(format!("下载更新失败：{e}"));
+            }
+        };
+
+        let is_partial = resp.status() == 206;
+        let header_len = resp
+            .header("Content-Length")
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let file_expected_total = if expected_size > 0 {
+            Some(expected_size)
+        } else if is_partial {
+            header_len.map(|rem| resume_from.saturating_add(rem))
+        } else {
+            header_len
+        };
+
+        let mut file = if is_partial && resume_from > 0 {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(part_path)
+                .map_err(|e| format!("写入更新文件失败：{e}"))?
+        } else {
+            resume_from = 0;
+            std::fs::File::create(part_path).map_err(|e| format!("写入更新文件失败：{e}"))?
+        };
+
+        let mut reader = resp.into_reader();
+        let mut buf = vec![0u8; 64 * 1024];
+        done = resume_from;
+        let mut read_err: Option<String> = None;
+
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    file.write_all(&buf[..n])
+                        .map_err(|e| format!("写入更新文件失败：{e}"))?;
+                    done += n as u64;
+                    let cur = base_done + done;
+                    progress(cur, grand_total.max(cur));
+                }
+                Err(e) => {
+                    read_err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        let _ = file.flush();
+        drop(file);
+
+        let incomplete = match file_expected_total {
+            Some(exp) if exp > 0 => done < exp,
+            _ => done == 0,
+        };
+
+        if read_err.is_none() && !incomplete {
+            break;
+        }
+        if attempt < MAX_ATTEMPTS {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            continue;
+        }
+        if let Some(err) = read_err {
+            return Err(format!("下载更新中断（已保留断点，重试可续传）：{err}"));
+        }
+        if let Some(exp) = file_expected_total {
+            return Err(format!(
+                "更新包未完整下载（已下载 {done} / {exp} 字节），请检查网络或代理后重试"
+            ));
+        }
+        return Err("更新包未完整下载，请重试".to_owned());
+    }
+
+    let digest = sha256_file(part_path).map_err(|e| format!("校验更新文件失败：{e}"))?;
     if digest != expected_sha {
         let _ = std::fs::remove_file(part_path);
         return Err("更新包校验失败（SHA-256 不匹配），请重试".to_owned());
@@ -264,6 +356,7 @@ pub fn download(
         &offer.proxy,
         &offer.url,
         &offer.sha256,
+        offer.size,
         &ui_final,
         &ui_part,
         0,
@@ -279,6 +372,7 @@ pub fn download(
             &offer.proxy,
             &svc.url,
             &svc.sha256,
+            svc.size,
             &svc_final,
             &svc_part,
             ui_done,

@@ -119,7 +119,7 @@ jobs:
           }
           $out = (Join-Path (Resolve-Path 'dist-artifacts').Path 'EasyTier-Native-${{ inputs.app_version }}-${{ matrix.arch }}-setup.exe')
           $icon = (Resolve-Path 'native-ui/assets/icon.ico').Path
-          & $makensis "/DAPP_VERSION=${{ inputs.app_version }}" "/DARCH=${{ matrix.arch }}" "/DSTAGE=$stage" "/DOUTFILE=$out" "/DICON=$icon" 'native-ui/installer/installer.nsi'
+          & $makensis "/DAPP_VERSION=${{ inputs.app_version }}" "/DEASYTIER_VERSION=${{ inputs.easytier_version }}" "/DARCH=${{ matrix.arch }}" "/DSTAGE=$stage" "/DOUTFILE=$out" "/DICON=$icon" 'native-ui/installer/installer.nsi'
           if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
           Get-Item $out | ForEach-Object { Write-Host ("Installer: {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
 

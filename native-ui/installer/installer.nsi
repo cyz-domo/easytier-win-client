@@ -14,6 +14,9 @@ RequestExecutionLevel admin
 !ifndef APP_VERSION
 !define APP_VERSION "0.1.5"
 !endif
+!ifndef EASYTIER_VERSION
+!define EASYTIER_VERSION "2.6.4"
+!endif
 !ifndef ARCH
 !define ARCH "x64"
 !endif
@@ -207,12 +210,51 @@ Function .onInit
   init_done:
 FunctionEnd
 
+Function PreserveNewerCore
+  InitPluginsDir
+  ${IfNot} ${FileExists} "$INSTDIR\core\easytier-core.exe"
+    Return
+  ${EndIf}
+  ${IfNot} ${FileExists} "$INSTDIR\core\easytier-cli.exe"
+    Return
+  ${EndIf}
+  FileOpen $1 "$PLUGINSDIR\preserve-core.ps1" w
+  FileWrite $1 "param([string]$$InstDir, [string]$$BackupDir, [string]$$BundledVer)$\r$\n"
+  FileWrite $1 "$$coreExe = Join-Path $$InstDir 'core\easytier-core.exe'$\r$\n"
+  FileWrite $1 "$$out = (& $$coreExe --version 2>&1 | Out-String)$\r$\n"
+  FileWrite $1 "if ($$LASTEXITCODE -ne 0 -or $$out -notmatch '(\d+\.\d+\.\d+)') { exit 0 }$\r$\n"
+  FileWrite $1 "$$localVer = [version]$$Matches[1]$\r$\n"
+  FileWrite $1 "if ($$BundledVer -notmatch '(\d+\.\d+\.\d+)') { exit 0 }$\r$\n"
+  FileWrite $1 "$$pkgVer = [version]$$Matches[1]$\r$\n"
+  FileWrite $1 "if ($$localVer -gt $$pkgVer) {$\r$\n"
+  FileWrite $1 "  Write-Output ('检测到本地内核 v' + $$localVer + ' 高于安装包内置内核 v' + $$pkgVer + '，将保留本地内核。')$\r$\n"
+  FileWrite $1 "  if (Test-Path $$BackupDir) { Remove-Item $$BackupDir -Recurse -Force -ErrorAction SilentlyContinue }$\r$\n"
+  FileWrite $1 "  Copy-Item (Join-Path $$InstDir 'core') $$BackupDir -Recurse -Force$\r$\n"
+  FileWrite $1 "}$\r$\n"
+  FileClose $1
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\preserve-core.ps1" -InstDir "$INSTDIR" -BackupDir "$PLUGINSDIR\preserved-core" -BundledVer "${EASYTIER_VERSION}"'
+  Pop $0
+FunctionEnd
+
+Function RestoreNewerCore
+  ${IfNot} ${FileExists} "$PLUGINSDIR\preserved-core\easytier-core.exe"
+    Return
+  ${EndIf}
+  DetailPrint "正在还原保留的更高版本本地内核..."
+  CopyFiles /SILENT "$PLUGINSDIR\preserved-core\*.*" "$INSTDIR\core"
+  RMDir /r "$PLUGINSDIR\preserved-core"
+  DetailPrint "已保留本地更高版本内核。"
+FunctionEnd
+
 Section "EasyTier Native Client" SecMain
   SetRegView 64
   Call StopServiceAndCores
+  Call PreserveNewerCore
 
   SetOutPath "$INSTDIR"
   File /r "${STAGE}\*"
+
+  Call RestoreNewerCore
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "Software\EasyTierNative" "InstallDir" "$INSTDIR"

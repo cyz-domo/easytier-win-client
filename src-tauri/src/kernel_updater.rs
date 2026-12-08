@@ -129,6 +129,25 @@ fn build_client(proxy: &str, timeout: Duration) -> Result<Client, String> {
     builder.build().map_err(|e| e.to_string())
 }
 
+/// Download client uses connect + per-read timeouts instead of a short total
+/// request timeout, so slow links won't abort mid-archive after 30 seconds.
+fn build_download_client(proxy: &str) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60));
+    if let Some(addr) = local_proxy_addr(proxy) {
+        let url = if addr.contains("://") {
+            addr
+        } else {
+            format!("http://{addr}")
+        };
+        let parsed = reqwest::Url::parse(&url).map_err(|e| format!("本地代理地址无效：{e}"))?;
+        let forward = reqwest::Proxy::all(parsed).map_err(|e| format!("本地代理地址无效：{e}"))?;
+        builder = builder.proxy(forward);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
 pub fn build_download_url(proxy: &str, raw: &str) -> Result<String, String> {
     let proxy = proxy.trim().trim_end_matches('/');
     if proxy.is_empty() || proxy == "direct" || local_proxy_addr(proxy).is_some() {
@@ -812,60 +831,197 @@ where
             );
             return Ok(staged);
         }
+        // Remove corrupt cached zip before re-downloading
+        let _ = fs::remove_file(&zip_path);
+        let _ = fs::remove_dir_all(&staged);
     }
 
-    // 3. Not cached or invalid: download from GitHub / proxy
-    let url = build_download_url(proxy, &asset.browser_download_url)?;
-    let mut response = client
-        .get(url)
-        .header("User-Agent", "easytier-win-client")
-        .send()
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?;
-    let total = response.content_length();
-    if temp.exists() {
-        let _ = fs::remove_dir_all(&temp);
-    }
+    // 3. Not cached or invalid: download from GitHub / proxy with Range resume & retry
     fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
-    let mut output = fs::File::create(&zip_path).map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 64 * 1024];
-    let mut downloaded = 0u64;
-    loop {
+    let part_path = temp.join(format!("{}.part", asset.name));
+    let dl_client = build_download_client(proxy)?;
+    let url = build_download_url(proxy, &asset.browser_download_url)?;
+    const MAX_ATTEMPTS: usize = 4;
+    let mut final_downloaded = 0u64;
+    let mut final_total: Option<u64> = None;
+
+    for attempt in 1..=MAX_ATTEMPTS {
         if is_cancelled() {
-            drop(output);
             let _ = fs::remove_dir_all(&temp);
             return Err("用户取消了内核下载".into());
         }
-        let n = response.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
+        let mut resume_from = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        let mut req = dl_client
+            .get(&url)
+            .header("User-Agent", "easytier-win-client");
+        if resume_from > 0 {
+            req = req.header("Range", format!("bytes={resume_from}-"));
+        }
+
+        let resp_res = req.send();
+        let mut response = match resp_res {
+            Ok(r) => r,
+            Err(e) => {
+                if attempt < MAX_ATTEMPTS {
+                    progress(
+                        "downloading",
+                        format!("下载连接失败，正在重试 ({attempt}/{})…", MAX_ATTEMPTS - 1),
+                        resume_from,
+                        final_total,
+                        Some(asset.name.clone()),
+                        None,
+                    );
+                    std::thread::sleep(Duration::from_millis(1500));
+                    continue;
+                }
+                return Err(format!("下载内核失败：{e}"));
+            }
+        };
+
+        // 416 Range Not Satisfiable -> stale/oversized .part file; reset and retry
+        if response.status().as_u16() == 416 {
+            let _ = fs::remove_file(&part_path);
+            if attempt < MAX_ATTEMPTS {
+                continue;
+            }
+            return Err("下载范围无效（HTTP 416），请重试".into());
+        }
+
+        let response = match response.error_for_status() {
+            Ok(r) => r,
+            Err(e) => {
+                if attempt < MAX_ATTEMPTS {
+                    progress(
+                        "downloading",
+                        format!("服务器响应异常，正在重试 ({attempt}/{})…", MAX_ATTEMPTS - 1),
+                        resume_from,
+                        final_total,
+                        Some(asset.name.clone()),
+                        None,
+                    );
+                    std::thread::sleep(Duration::from_millis(1500));
+                    continue;
+                }
+                return Err(format!("下载内核失败：{e}"));
+            }
+        };
+
+        let is_partial = response.status().as_u16() == 206;
+        let total = if is_partial {
+            response
+                .content_length()
+                .map(|rem| resume_from.saturating_add(rem))
+                .or(final_total)
+        } else {
+            resume_from = 0;
+            response.content_length()
+        };
+        final_total = total;
+
+        let mut output = if is_partial && resume_from > 0 {
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&part_path)
+                .map_err(|e| e.to_string())?
+        } else {
+            fs::File::create(&part_path).map_err(|e| e.to_string())?
+        };
+
+        let mut response = response;
+        let mut buf = [0u8; 64 * 1024];
+        let mut downloaded = resume_from;
+        let mut read_err: Option<String> = None;
+
+        loop {
+            if is_cancelled() {
+                drop(output);
+                let _ = fs::remove_dir_all(&temp);
+                return Err("用户取消了内核下载".into());
+            }
+            match response.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    output.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                    downloaded += n as u64;
+                    progress(
+                        "downloading",
+                        format!("已下载 {downloaded} 字节"),
+                        downloaded,
+                        total,
+                        Some(asset.name.clone()),
+                        None,
+                    );
+                }
+                Err(e) => {
+                    read_err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        let _ = output.flush();
+        drop(output);
+
+        if is_cancelled() {
+            let _ = fs::remove_dir_all(&temp);
+            return Err("用户取消了内核下载".into());
+        }
+
+        let incomplete = match total {
+            Some(exp) if exp > 0 => downloaded < exp,
+            _ => downloaded == 0,
+        };
+
+        if read_err.is_none() && !incomplete {
+            final_downloaded = downloaded;
             break;
         }
-        output.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        downloaded += n as u64;
-        progress(
-            "downloading",
-            format!("已下载 {downloaded} 字节"),
-            downloaded,
-            total,
-            Some(asset.name.clone()),
-            None,
-        );
+
+        if attempt < MAX_ATTEMPTS {
+            progress(
+                "downloading",
+                format!(
+                    "下载未完成，正在断点续传重试 ({attempt}/{})…",
+                    MAX_ATTEMPTS - 1
+                ),
+                downloaded,
+                total,
+                Some(asset.name.clone()),
+                None,
+            );
+            std::thread::sleep(Duration::from_millis(1500));
+            continue;
+        }
+
+        if let Some(err) = read_err {
+            return Err(format!(
+                "内核下载中断（已保留断点进度，再次点击可续传）：{err}"
+            ));
+        }
+        if let Some(exp) = total {
+            return Err(format!(
+                "内核下载未完整（已下载 {downloaded} / {exp} 字节），请检查网络或代理后重试（支持断点续传）"
+            ));
+        }
+        return Err("内核下载未完整，请检查网络或代理后重试".into());
     }
-    drop(output);
-    if is_cancelled() {
-        let _ = fs::remove_dir_all(&temp);
-        return Err("用户取消了内核下载".into());
-    }
+
+    let _ = fs::remove_file(&zip_path);
+    fs::rename(&part_path, &zip_path).map_err(|e| format!("保存下载包失败：{e}"))?;
+
     progress(
         "extracting",
         "正在校验并解压内核".into(),
-        downloaded,
-        total,
+        final_downloaded,
+        final_total,
         None,
         None,
     );
-    validate_archive(&zip_path, &staged)?;
+    if let Err(e) = validate_archive(&zip_path, &staged) {
+        let _ = fs::remove_file(&zip_path);
+        let _ = fs::remove_dir_all(&staged);
+        return Err(format!("内核包校验/解压失败（已清理损坏缓存，请重试）：{e}"));
+    }
     Ok(staged)
 }
 
