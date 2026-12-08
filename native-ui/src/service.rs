@@ -1767,69 +1767,93 @@ pub fn remote_config_patch(
         if !orig.can_overwrite {
             return Err("远端实例为只读配置，不支持修改需要重建实例的高级参数（仅支持热更新项）".to_owned());
         }
-        let updates = json!({
-            "hostname": edited.hostname,
-            "dhcp": edited.dhcp,
-            "virtual_ipv4": edited.ipv4_addr.trim(),
-            "network_length": i32::from(edited.ipv4_len),
-            "peer_urls": clean_vec(&edited.peer_urls),
-            "listener_urls": clean_vec(&edited.listener_urls),
-            "proxy_cidrs": clean_vec(&edited.proxy_cidrs),
-            "routes": clean_vec(&edited.routes),
-            "enable_manual_routes": !clean_vec(&edited.routes).is_empty(),
-            "exit_nodes": clean_vec(&edited.exit_nodes),
-            "mapped_listeners": clean_vec(&edited.mapped_listeners),
-            "port_forwards": port_forwards_to_json(&edited.port_forwards),
-            "enable_vpn_portal": edited.enable_vpn_portal,
-            "vpn_portal_listen_port": i32::from(edited.vpn_portal_listen_port),
-            "vpn_portal_client_network_addr": edited.vpn_portal_client_network_addr.trim(),
-            "vpn_portal_client_network_len": i32::from(edited.vpn_portal_client_network_len),
-            "enable_socks5": edited.enable_socks5,
-            "socks5_port": i32::from(edited.socks5_port),
-            "mtu": i32::try_from(edited.mtu).unwrap_or(0),
-            "dev_name": edited.dev_name.trim(),
-            "latency_first": edited.latency_first,
-            "use_smoltcp": edited.use_smoltcp,
-            "disable_ipv6": edited.disable_ipv6,
-            "enable_kcp_proxy": edited.enable_kcp_proxy,
-            "disable_kcp_input": edited.disable_kcp_input,
-            "enable_quic_proxy": edited.enable_quic_proxy,
-            "disable_quic_input": edited.disable_quic_input,
-            "disable_p2p": edited.disable_p2p,
-            "p2p_only": edited.p2p_only,
-            "lazy_p2p": edited.lazy_p2p,
-            "need_p2p": edited.need_p2p,
-            "bind_device": edited.bind_device,
-            "no_tun": edited.no_tun,
-            "enable_exit_node": edited.enable_exit_node,
-            "relay_all_peer_rpc": edited.relay_all_peer_rpc,
-            "multi_thread": edited.multi_thread,
-            "enable_relay_network_whitelist": edited.enable_relay_network_whitelist,
-            "relay_network_whitelist": clean_vec(&edited.relay_network_whitelist),
-            "proxy_forward_by_system": edited.proxy_forward_by_system,
-            "disable_encryption": edited.disable_encryption,
-            "encryption_algorithm": edited.encryption_algorithm.trim(),
-            "data_compress_algo": edited.data_compress_algo,
-            "disable_udp_hole_punching": edited.disable_udp_hole_punching,
-            "disable_tcp_hole_punching": edited.disable_tcp_hole_punching,
-            "disable_sym_hole_punching": edited.disable_sym_hole_punching,
-            "disable_upnp": edited.disable_upnp,
-            "enable_magic_dns": edited.enable_magic_dns,
-            "enable_private_mode": edited.enable_private_mode,
-            "enable_udp_broadcast_relay": edited.enable_udp_broadcast_relay,
-            "disable_relay_data": edited.disable_relay_data,
-            "instance_recv_bps_limit": edited.instance_recv_bps_limit,
-            "ipv6_public_addr_provider": edited.ipv6_public_addr_provider,
-            "ipv6_public_addr_auto": edited.ipv6_public_addr_auto,
-            "ipv6_public_addr_prefix": edited.ipv6_public_addr_prefix.trim(),
-        });
+        let mut updates = serde_json::Map::new();
+        let mut set = |k: &str, v: Value| {
+            updates.insert(k.to_owned(), v);
+        };
+        set("hostname", Value::String(edited.hostname.clone()));
+        set("dhcp", Value::Bool(edited.dhcp));
+        set("virtual_ipv4", Value::String(edited.ipv4_addr.trim().to_owned()));
+        set("network_length", json!(i32::from(edited.ipv4_len)));
+        set("peer_urls", json!(clean_vec(&edited.peer_urls)));
+        set("listener_urls", json!(clean_vec(&edited.listener_urls)));
+        set("proxy_cidrs", json!(clean_vec(&edited.proxy_cidrs)));
+        let routes = clean_vec(&edited.routes);
+        set("enable_manual_routes", Value::Bool(!routes.is_empty()));
+        set("routes", json!(routes));
+        set("exit_nodes", json!(clean_vec(&edited.exit_nodes)));
+        set("mapped_listeners", json!(clean_vec(&edited.mapped_listeners)));
+        set("port_forwards", Value::Array(port_forwards_to_json(&edited.port_forwards)));
+        set("enable_vpn_portal", Value::Bool(edited.enable_vpn_portal));
+        set("vpn_portal_listen_port", json!(i32::from(edited.vpn_portal_listen_port)));
+        set(
+            "vpn_portal_client_network_addr",
+            Value::String(edited.vpn_portal_client_network_addr.trim().to_owned()),
+        );
+        set(
+            "vpn_portal_client_network_len",
+            json!(i32::from(edited.vpn_portal_client_network_len)),
+        );
+        set("enable_socks5", Value::Bool(edited.enable_socks5));
+        set("socks5_port", json!(i32::from(edited.socks5_port)));
+        set("mtu", json!(i32::try_from(edited.mtu).unwrap_or(0)));
+        set("dev_name", Value::String(edited.dev_name.trim().to_owned()));
+        set("latency_first", Value::Bool(edited.latency_first));
+        set("use_smoltcp", Value::Bool(edited.use_smoltcp));
+        set("disable_ipv6", Value::Bool(edited.disable_ipv6));
+        set("enable_kcp_proxy", Value::Bool(edited.enable_kcp_proxy));
+        set("disable_kcp_input", Value::Bool(edited.disable_kcp_input));
+        set("enable_quic_proxy", Value::Bool(edited.enable_quic_proxy));
+        set("disable_quic_input", Value::Bool(edited.disable_quic_input));
+        set("disable_p2p", Value::Bool(edited.disable_p2p));
+        set("p2p_only", Value::Bool(edited.p2p_only));
+        set("lazy_p2p", Value::Bool(edited.lazy_p2p));
+        set("need_p2p", Value::Bool(edited.need_p2p));
+        set("bind_device", Value::Bool(edited.bind_device));
+        set("no_tun", Value::Bool(edited.no_tun));
+        set("enable_exit_node", Value::Bool(edited.enable_exit_node));
+        set("relay_all_peer_rpc", Value::Bool(edited.relay_all_peer_rpc));
+        set("multi_thread", Value::Bool(edited.multi_thread));
+        set(
+            "enable_relay_network_whitelist",
+            Value::Bool(edited.enable_relay_network_whitelist),
+        );
+        set(
+            "relay_network_whitelist",
+            json!(clean_vec(&edited.relay_network_whitelist)),
+        );
+        set("proxy_forward_by_system", Value::Bool(edited.proxy_forward_by_system));
+        set("disable_encryption", Value::Bool(edited.disable_encryption));
+        set(
+            "encryption_algorithm",
+            Value::String(edited.encryption_algorithm.trim().to_owned()),
+        );
+        set("data_compress_algo", json!(edited.data_compress_algo));
+        set("disable_udp_hole_punching", Value::Bool(edited.disable_udp_hole_punching));
+        set("disable_tcp_hole_punching", Value::Bool(edited.disable_tcp_hole_punching));
+        set("disable_sym_hole_punching", Value::Bool(edited.disable_sym_hole_punching));
+        set("disable_upnp", Value::Bool(edited.disable_upnp));
+        set("enable_magic_dns", Value::Bool(edited.enable_magic_dns));
+        set("enable_private_mode", Value::Bool(edited.enable_private_mode));
+        set(
+            "enable_udp_broadcast_relay",
+            Value::Bool(edited.enable_udp_broadcast_relay),
+        );
+        set("disable_relay_data", Value::Bool(edited.disable_relay_data));
+        set("instance_recv_bps_limit", json!(edited.instance_recv_bps_limit));
+        set("ipv6_public_addr_provider", Value::Bool(edited.ipv6_public_addr_provider));
+        set("ipv6_public_addr_auto", Value::Bool(edited.ipv6_public_addr_auto));
+        set(
+            "ipv6_public_addr_prefix",
+            Value::String(edited.ipv6_public_addr_prefix.trim().to_owned()),
+        );
         pipe_request(
             "remote_config_update",
             &json!({
                 "host": host,
                 "port": edited.port,
                 "instance_id": edited.instance_id,
-                "updates": updates,
+                "updates": Value::Object(updates),
             }),
         )?;
 
