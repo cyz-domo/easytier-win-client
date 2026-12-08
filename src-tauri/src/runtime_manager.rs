@@ -234,6 +234,75 @@ fn staged_config_path(id: &str) -> Result<std::path::PathBuf, String> {
     Ok(std::env::temp_dir().join(format!("easytier-{id}.toml")))
 }
 
+pub const START_MARKER: &str = "--- [easytier-service] starting instance ---\n";
+
+/// Extract a concise, user-facing failure reason from the current launch's
+/// log tail when `easytier-core.exe` exits unexpectedly.
+pub fn extract_core_failure_reason(log_text: &str, exit_code: Option<i32>) -> String {
+    let section = log_text
+        .rsplit_once(START_MARKER)
+        .map(|(_, tail)| tail)
+        .unwrap_or(log_text);
+    let cleaned_lines: Vec<String> = section
+        .lines()
+        .map(|l| l.strip_prefix("[stderr] ").unwrap_or(l).trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let joined = cleaned_lines.join("\n");
+
+    // 1. Listener port already in use (e.g. two instances binding 11010/11011).
+    if joined.contains("failed to listen on")
+        || joined.contains("os error 10048")
+        || joined.contains("Only one usage of each socket address")
+        || joined.contains("通常每个套接字地址")
+    {
+        if let Some(addr) = cleaned_lines.iter().find_map(|line| {
+            let (_, rest) = line.split_once("failed to listen on ")?;
+            let token = rest.split_whitespace().next()?.trim_matches(['"', '\'', ',', ')']);
+            (!token.is_empty()).then(|| token.to_owned())
+        }) {
+            return format!("监听端口被占用（{addr}），请修改监听端口或设为 0");
+        }
+        return "监听端口被占用，请修改监听端口或设为 0".to_owned();
+    }
+
+    // 2. Wintun virtual adapter creation failure.
+    let lower = joined.to_ascii_lowercase();
+    if joined.contains("Failed to create adapter")
+        || (lower.contains("wintun") && (lower.contains("error") || lower.contains("fail") || lower.contains("denied")))
+    {
+        return "虚拟网卡创建失败（Wintun），请重试或检查网卡驱动".to_owned();
+    }
+
+    // 3. TOML / CLI config parse error.
+    if let Some(line) = cleaned_lines.iter().find(|l| {
+        l.contains("TOML parse error")
+            || l.contains("failed to parse config")
+            || l.contains("invalid config")
+    }) {
+        let short: String = line.chars().take(80).collect();
+        return format!("配置解析失败：{short}");
+    }
+
+    // 4. Generic last ERROR / Caused by line from core stderr/stdout.
+    if let Some(line) = cleaned_lines.iter().rev().find(|l| {
+        l.contains("ERROR ") || l.contains("error=") || l.contains("Caused by:") || l.starts_with("Error:")
+    }) {
+        let detail = line
+            .split_once("error=")
+            .map(|(_, r)| r.trim())
+            .or_else(|| line.split_once("ERROR ").map(|(_, r)| r.trim()))
+            .unwrap_or(line.as_str());
+        let short: String = detail.chars().take(80).collect();
+        return format!("内核启动失败：{short}");
+    }
+
+    match exit_code {
+        Some(code) => format!("内核进程异常退出（退出码 {code}）"),
+        None => "内核进程异常退出，请查看日志".to_owned(),
+    }
+}
+
 impl RuntimeManager {
     pub fn new(core_path: impl Into<std::path::PathBuf>) -> Self {
         Self {
@@ -256,7 +325,15 @@ impl RuntimeManager {
         if let Some(child) = self.children.get_mut(id) {
             match child.try_wait() {
                 Ok(None) => return true,
-                Ok(Some(_)) | Err(_) => {
+                Ok(Some(status)) => {
+                    self.children.remove(id);
+                    if !self.errors.contains_key(id) {
+                        let tail = self.logs_tail(id);
+                        let reason = extract_core_failure_reason(&tail, status.code());
+                        self.errors.insert(id.to_owned(), reason);
+                    }
+                }
+                Err(_) => {
                     self.children.remove(id);
                 }
             }
@@ -374,6 +451,7 @@ impl RuntimeManager {
             .entry(cfg.id.clone())
             .or_insert_with(|| Arc::new(Mutex::new(LogBuffer::default())))
             .clone();
+        log.lock().unwrap().append(START_MARKER.as_bytes());
         if let Some(stdout) = child.stdout.take() {
             spawn_log_reader(stdout, log.clone(), false);
         }
@@ -421,6 +499,7 @@ impl RuntimeManager {
         if let Ok(path) = staged_config_path(&cfg.id) {
             let _ = fs::remove_file(path);
         }
+        self.errors.remove(&cfg.id);
         Ok(self.snapshot(cfg))
     }
     pub fn stop_all(&mut self) {

@@ -4285,6 +4285,25 @@ impl App {
 
         ui.add_space(8.0);
         if !running {
+            if let Some(err) = self
+                .active_instance()
+                .and_then(|i| i.last_error.as_deref())
+                .filter(|s| !s.trim().is_empty())
+            {
+                let err = err.to_owned();
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!(
+                            "{}{err}",
+                            i18n::t("启动失败：", "Start failed: ")
+                        ))
+                        .size(FONT_BASE)
+                        .color(ERR()),
+                    );
+                });
+                ui.add_space(6.0);
+            }
             let (row, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
             txt(
                 &p,

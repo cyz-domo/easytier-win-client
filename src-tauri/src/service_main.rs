@@ -694,7 +694,7 @@ mod windows_service {
             Ok(v) => ipc::response(&req, v),
             Err((c, m)) => ipc::error(&req, c, m),
         };
-        if response.ok
+        if (response.ok || req.command == "start_instance")
             && matches!(
                 req.command.as_str(),
                 "sync_instance"
@@ -707,7 +707,8 @@ mod windows_service {
             )
         {
             let _ = config_store::save(path, &state.lock().unwrap());
-        } else if let Some(error) = &response.error {
+        }
+        if let Some(error) = &response.error {
             service_log(logger, "ERROR", format!("IPC {} failed: {}", req.command, error.message));
         }
         response
@@ -884,23 +885,45 @@ mod windows_service {
                     .ok_or(("instance_not_found", "instance not found".into()))?;
                 if req.command == "start_instance" {
                     c.desired_state = DesiredState::Running;
+                    c.last_error = None;
                     service_log(logger, "INFO", format!("starting instance {}", c.id));
-                    runtime
-                        .lock()
-                        .unwrap()
-                        .start(c)
-                        .map_err(|e| ("core_not_found", e))?;
-                    // Brief readiness probe. Only the runtime lock is released
-                    // between probes; the state lock taken here is held until
-                    // dispatch returns.
-                    for _ in 0..3 {
-                        if runtime.lock().unwrap().portal_ready(c) {
-                            break;
+                    if let Err(e) = runtime.lock().unwrap().start(c) {
+                        c.desired_state = DesiredState::Stopped;
+                        c.last_error = Some(e.clone());
+                        return Err(("start_failed", e));
+                    }
+                    // Brief readiness probe: detect immediate startup crashes
+                    // (e.g. listener port 11010 already in use) and surface the
+                    // root cause directly to the UI instead of silently showing
+                    // "Stopped".
+                    for _ in 0..4 {
+                        {
+                            let mut r = runtime.lock().unwrap();
+                            if !r.instance_running(&c.id) {
+                                drop(r);
+                                std::thread::sleep(std::time::Duration::from_millis(80));
+                                let mut r = runtime.lock().unwrap();
+                                let tail = r.logs_tail(&c.id);
+                                let reason = runtime_manager::extract_core_failure_reason(&tail, None);
+                                r.errors.insert(c.id.clone(), reason.clone());
+                                c.desired_state = DesiredState::Stopped;
+                                c.last_error = Some(reason.clone());
+                                service_log(
+                                    logger,
+                                    "ERROR",
+                                    format!("instance {} exited during startup: {reason}", c.id),
+                                );
+                                return Err(("start_failed", reason));
+                            }
+                            if r.portal_ready(c) {
+                                break;
+                            }
                         }
                         std::thread::sleep(std::time::Duration::from_millis(150));
                     }
                 } else {
                     c.desired_state = DesiredState::Stopped;
+                    c.last_error = None;
                     service_log(logger, "INFO", format!("stopping instance {}", c.id));
                     runtime
                         .lock()
