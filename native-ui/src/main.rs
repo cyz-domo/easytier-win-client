@@ -825,7 +825,7 @@ struct PublicPicker {
 
 enum RemoteMsg {
     Loaded(Result<service::RemoteConfigEdit, String>),
-    Saved(Result<service::RemoteConfigEdit, String>),
+    Saved(Result<(service::RemoteConfigEdit, service::RemoteSaveMode), String>),
 }
 
 struct RemoteDialog {
@@ -834,6 +834,7 @@ struct RemoteDialog {
     candidate_ports: Vec<u16>,
     loading: bool,
     saving: bool,
+    tab: usize,
     error: Option<String>,
     saved_msg: Option<String>,
     orig: Option<service::RemoteConfigEdit>,
@@ -1910,6 +1911,7 @@ impl App {
             candidate_ports: ports,
             loading: false,
             saving: false,
+            tab: 0,
             error: None,
             saved_msg: None,
             orig: None,
@@ -1968,7 +1970,7 @@ impl App {
         dlg.rx = Some(rx);
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let res = service::remote_config_patch(&host, &orig, &edit).map(|()| edit);
+            let res = service::remote_config_patch(&host, &orig, &edit).map(|mode| (edit, mode));
             let _ = tx.send(RemoteMsg::Saved(res));
             repaint.request_repaint();
         });
@@ -2546,15 +2548,28 @@ impl App {
                                 dlg.loading = false;
                                 dlg.error = Some(e);
                             }
-                            RemoteMsg::Saved(Ok(updated)) => {
+                            RemoteMsg::Saved(Ok((updated, mode))) => {
                                 dlg.saving = false;
                                 dlg.orig = Some(updated.clone());
                                 dlg.edit = Some(updated);
                                 dlg.error = None;
-                                dlg.saved_msg = Some(
-                                    i18n::t("配置已下发并在远端生效", "Config pushed and applied remotely")
-                                        .to_owned(),
-                                );
+                                dlg.saved_msg = Some(match mode {
+                                    service::RemoteSaveMode::HotPatch => i18n::t(
+                                        "配置已热更新并在远端生效（未中断网络）",
+                                        "Config hot-patched remotely (zero downtime)",
+                                    )
+                                    .to_owned(),
+                                    service::RemoteSaveMode::FullReload => i18n::t(
+                                        "配置已下发并触发远端实例重载（网络名称与密钥已锁定保留）",
+                                        "Config pushed and remote instance reloaded (network name/secret preserved)",
+                                    )
+                                    .to_owned(),
+                                    service::RemoteSaveMode::NoChange => i18n::t(
+                                        "配置无修改",
+                                        "No changes to push",
+                                    )
+                                    .to_owned(),
+                                });
                             }
                             RemoteMsg::Saved(Err(e)) => {
                                 dlg.saving = false;
@@ -2573,18 +2588,24 @@ impl App {
                     .order(egui::Order::Foreground)
                     .frame(glass_window_frame())
                     .show(ctx, |ui| {
-                        ui.set_width(520.0);
+                        ui.set_width(620.0);
                         let sub = if let Some(ed) = &dlg.edit {
+                            let mode_tag = if ed.can_overwrite {
+                                i18n::t("可完整修改", "Full + Hot")
+                            } else {
+                                i18n::t("仅热更新", "Hot-patch only")
+                            };
                             format!(
-                                "{} {} · RPC :{}",
+                                "{} {} · RPC :{} · {}",
                                 i18n::t("实例", "Instance"),
-                                truncate(&ed.instance_id, 18),
-                                ed.port
+                                truncate(&ed.instance_id, 16),
+                                ed.port,
+                                mode_tag
                             )
                         } else {
                             i18n::t(
                                 "通过 EasyTier 虚拟网直接读取并修改远端节点配置",
-                                "Inspect and patch a remote peer's EasyTier config over virtual LAN",
+                                "Inspect and edit a remote peer's EasyTier config over virtual LAN",
                             )
                             .to_owned()
                         };
@@ -2598,7 +2619,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(i18n::t("目标 IP", "Target IP")).size(FONT_SM).color(MUTED()));
                             ui.add_sized(
-                                [155.0, FORM_ROW_H],
+                                [165.0, FORM_ROW_H],
                                 egui::TextEdit::singleline(&mut dlg.host).hint_text("10.126.126.2"),
                             );
                             ui.label(RichText::new(i18n::t("端口", "Port")).size(FONT_SM).color(MUTED()));
@@ -2637,73 +2658,343 @@ impl App {
 
                         if let Some(edit) = dlg.edit.as_mut() {
                             ui.add_space(8.0);
-                            let max_h = (ctx.content_rect().height() - 250.0).clamp(180.0, 360.0);
+                            let can_overwrite = edit.can_overwrite;
+                            let tabs = [
+                                i18n::t("基础与连接", "Basic & Peers"),
+                                i18n::t("路由与转发", "Routes & Forward"),
+                                i18n::t("安全与 IPv6", "Security & IPv6"),
+                                i18n::t("高级网络", "Advanced"),
+                            ];
+                            if let Some(picked) = kit::segmented(
+                                ui,
+                                "remote-rpc-tabs",
+                                &tabs,
+                                dlg.tab,
+                            ) {
+                                dlg.tab = picked;
+                            }
+                            ui.add_space(6.0);
+
+                            let max_h = (ctx.content_rect().height() - 280.0).clamp(220.0, 420.0);
                             ScrollArea::vertical()
                                 .id_salt("remote-rpc-fields")
                                 .max_height(max_h)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    glass_section(ui, i18n::t("基础信息", "Basic"), |ui| {
-                                        text_row(
-                                            ui,
-                                            i18n::t("主机名", "Hostname"),
-                                            &mut edit.hostname,
-                                            "node-name",
-                                        );
-                                        ui.horizontal(|ui| {
-                                            form_label(ui, i18n::t("虚拟 IPv4", "Virtual IPv4"));
-                                            let w = (ui.available_width() - 80.0).max(120.0);
-                                            ui.add_sized(
-                                                [w, FORM_ROW_H],
-                                                egui::TextEdit::singleline(&mut edit.ipv4_addr)
-                                                    .hint_text("10.126.126.2"),
-                                            );
-                                            ui.label(RichText::new("/").size(FONT_BASE).color(DIM()));
-                                            ui.add_sized(
-                                                [52.0, FORM_ROW_H],
-                                                egui::DragValue::new(&mut edit.ipv4_len)
-                                                    .range(1..=32)
-                                                    .speed(1.0),
-                                            );
-                                        });
-                                    });
-                                    glass_section(ui, i18n::t("路由与出口", "Routes & Exit"), |ui| {
-                                        ui.label(
-                                            RichText::new(i18n::t("代理网络（子网代理）", "Proxy CIDRs"))
-                                                .size(FONT_SM)
-                                                .color(MUTED()),
-                                        );
-                                        string_list(ui, &mut edit.proxy_cidrs, "192.168.1.0/24");
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new(i18n::t("出口节点", "Exit Nodes"))
-                                                .size(FONT_SM)
-                                                .color(MUTED()),
-                                        );
-                                        string_list(ui, &mut edit.exit_nodes, "10.126.126.1");
-                                    });
-                                    ui.label(
-                                        RichText::new(i18n::t(
-                                            "网络名称、密钥、监听器等字段仅支持在对应设备本机修改。",
-                                            "Network name, secret, and listeners can only be modified locally on that device.",
-                                        ))
-                                        .size(FONT_XS)
-                                        .color(DIM()),
-                                    );
+                                    match dlg.tab {
+                                        0 => {
+                                            glass_section(ui, i18n::t("基础信息", "Basic"), |ui| {
+                                                if !edit.network_name.is_empty() {
+                                                    ui.horizontal(|ui| {
+                                                        form_label(ui, i18n::t("网络名称", "Network"));
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{}  ({})",
+                                                                edit.network_name,
+                                                                i18n::t("已锁定，避免断网", "Locked to avoid disconnect")
+                                                            ))
+                                                            .size(FONT_SM)
+                                                            .color(DIM()),
+                                                        );
+                                                    });
+                                                }
+                                                text_row(
+                                                    ui,
+                                                    i18n::t("主机名", "Hostname"),
+                                                    &mut edit.hostname,
+                                                    "node-name",
+                                                );
+                                                ui.add_enabled_ui(can_overwrite, |ui| {
+                                                    bool_toggle_row(
+                                                        ui,
+                                                        i18n::t("DHCP 自动分配 IPv4", "DHCP Auto IPv4"),
+                                                        &mut edit.dhcp,
+                                                    );
+                                                });
+                                                ui.add_enabled_ui(!edit.dhcp, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        form_label(ui, i18n::t("虚拟 IPv4", "Virtual IPv4"));
+                                                        let w = (ui.available_width() - 80.0).max(120.0);
+                                                        ui.add_sized(
+                                                            [w, FORM_ROW_H],
+                                                            egui::TextEdit::singleline(&mut edit.ipv4_addr)
+                                                                .hint_text("10.126.126.2"),
+                                                        );
+                                                        ui.label(RichText::new("/").size(FONT_BASE).color(DIM()));
+                                                        ui.add_sized(
+                                                            [52.0, FORM_ROW_H],
+                                                            egui::DragValue::new(&mut edit.ipv4_len)
+                                                                .range(1..=32)
+                                                                .speed(1.0),
+                                                        );
+                                                    });
+                                                });
+                                                text_row(
+                                                    ui,
+                                                    i18n::t("虚拟 IPv6", "Virtual IPv6"),
+                                                    &mut edit.ipv6_addr,
+                                                    "fd00::2/64",
+                                                );
+                                            });
+                                            glass_section(ui, i18n::t("对等节点（Connectors）", "Peers (Connectors)"), |ui| {
+                                                string_list(ui, &mut edit.peer_urls, "tcp://public.easytier.cn:11010");
+                                            });
+                                            glass_section(ui, i18n::t("监听器与映射监听", "Listeners"), |ui| {
+                                                ui.label(
+                                                    RichText::new(i18n::t("映射监听器（热更新）", "Mapped Listeners (Hot)"))
+                                                        .size(FONT_SM)
+                                                        .color(MUTED()),
+                                                );
+                                                string_list(ui, &mut edit.mapped_listeners, "tcp://1.2.3.4:11010");
+                                                ui.add_space(4.0);
+                                                ui.add_enabled_ui(can_overwrite, |ui| {
+                                                    ui.label(
+                                                        RichText::new(if can_overwrite {
+                                                            i18n::t("本地监听地址（修改将重载实例）", "Listener URLs (Reloads instance)")
+                                                        } else {
+                                                            i18n::t("本地监听地址（远端只读，不可修改）", "Listener URLs (Read-only on remote)")
+                                                        })
+                                                        .size(FONT_SM)
+                                                        .color(MUTED()),
+                                                    );
+                                                    string_list(ui, &mut edit.listener_urls, "tcp://0.0.0.0:11010");
+                                                });
+                                            });
+                                        }
+                                        1 => {
+                                            glass_section(ui, i18n::t("路由与出口（热更新）", "Routes & Exit (Hot)"), |ui| {
+                                                ui.label(
+                                                    RichText::new(i18n::t(
+                                                        "子网代理（支持 192.168.1.0/24 或 192.168.1.0/24->10.1.1.0/24）",
+                                                        "Proxy CIDRs (supports src or src->mapped)",
+                                                    ))
+                                                    .size(FONT_SM)
+                                                    .color(MUTED()),
+                                                );
+                                                string_list(ui, &mut edit.proxy_cidrs, "192.168.1.0/24");
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(i18n::t("手动路由 CIDR", "Manual Routes"))
+                                                        .size(FONT_SM)
+                                                        .color(MUTED()),
+                                                );
+                                                string_list(ui, &mut edit.routes, "10.20.0.0/16");
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(i18n::t("出口节点（IPv4 或 IPv6）", "Exit Nodes (IPv4/IPv6)"))
+                                                        .size(FONT_SM)
+                                                        .color(MUTED()),
+                                                );
+                                                string_list(ui, &mut edit.exit_nodes, "10.126.126.1");
+                                            });
+                                            glass_section(ui, i18n::t("端口转发（热更新）", "Port Forwards (Hot)"), |ui| {
+                                                let mut remove_idx: Option<usize> = None;
+                                                for (idx, pf) in edit.port_forwards.iter_mut().enumerate() {
+                                                    ui.horizontal(|ui| {
+                                                        let is_udp = pf.proto.eq_ignore_ascii_case("udp");
+                                                        if kit::button(
+                                                            ui,
+                                                            kit::Btn::new(if is_udp { "UDP" } else { "TCP" })
+                                                                .width(46.0)
+                                                                .height(FORM_ROW_H),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            pf.proto = if is_udp { "tcp".to_owned() } else { "udp".to_owned() };
+                                                        }
+                                                        ui.add_sized(
+                                                            [105.0, FORM_ROW_H],
+                                                            egui::TextEdit::singleline(&mut pf.bind_ip).hint_text("0.0.0.0"),
+                                                        );
+                                                        ui.add_sized(
+                                                            [58.0, FORM_ROW_H],
+                                                            egui::DragValue::new(&mut pf.bind_port).range(1..=65535),
+                                                        );
+                                                        ui.label(RichText::new("->").size(FONT_SM).color(DIM()));
+                                                        ui.add_sized(
+                                                            [105.0, FORM_ROW_H],
+                                                            egui::TextEdit::singleline(&mut pf.dst_ip).hint_text("10.126.126.2"),
+                                                        );
+                                                        ui.add_sized(
+                                                            [58.0, FORM_ROW_H],
+                                                            egui::DragValue::new(&mut pf.dst_port).range(1..=65535),
+                                                        );
+                                                        if kit::button(
+                                                            ui,
+                                                            kit::Btn::new("×").width(26.0).height(FORM_ROW_H),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            remove_idx = Some(idx);
+                                                        }
+                                                    });
+                                                }
+                                                if let Some(i) = remove_idx {
+                                                    edit.port_forwards.remove(i);
+                                                }
+                                                if kit::button(
+                                                    ui,
+                                                    kit::Btn::new(i18n::t("+ 添加端口转发", "+ Add Port Forward"))
+                                                        .height(26.0),
+                                                )
+                                                .clicked()
+                                                {
+                                                    edit.port_forwards.push(service::RemotePortForward {
+                                                        proto: "tcp".to_owned(),
+                                                        bind_ip: "0.0.0.0".to_owned(),
+                                                        bind_port: 8080,
+                                                        dst_ip: "10.126.126.2".to_owned(),
+                                                        dst_port: 80,
+                                                    });
+                                                }
+                                            });
+                                        }
+                                        2 => {
+                                            glass_section(ui, i18n::t("端口白名单（ACL，热更新）", "Port Whitelist (Hot)"), |ui| {
+                                                ui.label(
+                                                    RichText::new(i18n::t("TCP 端口白名单（例如 80、443、8000-9000）", "TCP Port Whitelist"))
+                                                        .size(FONT_SM)
+                                                        .color(MUTED()),
+                                                );
+                                                string_list(ui, &mut edit.tcp_whitelist, "80");
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(i18n::t("UDP 端口白名单（例如 53、5000-5100）", "UDP Port Whitelist"))
+                                                        .size(FONT_SM)
+                                                        .color(MUTED()),
+                                                );
+                                                string_list(ui, &mut edit.udp_whitelist, "53");
+                                            });
+                                            glass_section(ui, i18n::t("转发与公网 IPv6（热更新）", "Relay & Public IPv6 (Hot)"), |ui| {
+                                                bool_toggle_row(
+                                                    ui,
+                                                    i18n::t("禁止转发数据（disable_relay_data）", "Disable Relay Data"),
+                                                    &mut edit.disable_relay_data,
+                                                );
+                                                bool_toggle_row(
+                                                    ui,
+                                                    i18n::t("自动获取公网 IPv6（ipv6_public_addr_auto）", "Auto Public IPv6"),
+                                                    &mut edit.ipv6_public_addr_auto,
+                                                );
+                                                bool_toggle_row(
+                                                    ui,
+                                                    i18n::t("提供公网 IPv6 地址（ipv6_public_addr_provider）", "Public IPv6 Provider"),
+                                                    &mut edit.ipv6_public_addr_provider,
+                                                );
+                                                text_row(
+                                                    ui,
+                                                    i18n::t("公网 IPv6 前缀", "Public IPv6 Prefix"),
+                                                    &mut edit.ipv6_public_addr_prefix,
+                                                    "2001:db8::/64",
+                                                );
+                                            });
+                                        }
+                                        _ => {
+                                            if !can_overwrite {
+                                                ui.label(
+                                                    RichText::new(i18n::t(
+                                                        "远端实例为只读配置（例如命令行静态启动），以下高级参数仅查看；如需远程修改，请在远端使用可写配置文件或 --config-dir。",
+                                                        "Remote instance is read-only; advanced settings below are view-only.",
+                                                    ))
+                                                    .size(FONT_SM)
+                                                    .color(WARN()),
+                                                );
+                                                ui.add_space(4.0);
+                                            }
+                                            ui.add_enabled_ui(can_overwrite, |ui| {
+                                                glass_section(ui, i18n::t("核心网络开关（修改将重载实例）", "Core Flags (Reloads instance)"), |ui| {
+                                                    bool_toggle_row(ui, i18n::t("延迟优先模式（latency_first）", "Latency First"), &mut edit.latency_first);
+                                                    bool_toggle_row(ui, i18n::t("允许作为出口节点（enable_exit_node）", "Enable Exit Node"), &mut edit.enable_exit_node);
+                                                    bool_toggle_row(ui, i18n::t("启用 Magic DNS（enable_magic_dns）", "Enable Magic DNS"), &mut edit.enable_magic_dns);
+                                                    bool_toggle_row(ui, i18n::t("私有模式（enable_private_mode）", "Private Mode"), &mut edit.enable_private_mode);
+                                                    bool_toggle_row(ui, i18n::t("无 TUN 模式（no_tun）", "No TUN"), &mut edit.no_tun);
+                                                    bool_toggle_row(ui, i18n::t("用户态协议栈（use_smoltcp）", "Use smoltcp"), &mut edit.use_smoltcp);
+                                                    bool_toggle_row(ui, i18n::t("禁用 IPv6（disable_ipv6）", "Disable IPv6"), &mut edit.disable_ipv6);
+                                                    bool_toggle_row(ui, i18n::t("多线程模式（multi_thread）", "Multi-thread"), &mut edit.multi_thread);
+                                                    bool_toggle_row(ui, i18n::t("绑定物理网卡（bind_device）", "Bind Device"), &mut edit.bind_device);
+                                                    bool_toggle_row(ui, i18n::t("系统转发子网代理（proxy_forward_by_system）", "Proxy Forward by System"), &mut edit.proxy_forward_by_system);
+                                                    bool_toggle_row(ui, i18n::t("转发所有对等 RPC（relay_all_peer_rpc）", "Relay All Peer RPC"), &mut edit.relay_all_peer_rpc);
+                                                    bool_toggle_row(ui, i18n::t("UDP 广播中继（enable_udp_broadcast_relay）", "UDP Broadcast Relay"), &mut edit.enable_udp_broadcast_relay);
+                                                });
+                                                glass_section(ui, i18n::t("隧道、打洞与 P2P", "Tunnels & P2P"), |ui| {
+                                                    bool_toggle_row(ui, i18n::t("启用 KCP 代理（enable_kcp_proxy）", "Enable KCP Proxy"), &mut edit.enable_kcp_proxy);
+                                                    bool_toggle_row(ui, i18n::t("禁用 KCP 输入（disable_kcp_input）", "Disable KCP Input"), &mut edit.disable_kcp_input);
+                                                    bool_toggle_row(ui, i18n::t("启用 QUIC 代理（enable_quic_proxy）", "Enable QUIC Proxy"), &mut edit.enable_quic_proxy);
+                                                    bool_toggle_row(ui, i18n::t("禁用 QUIC 输入（disable_quic_input）", "Disable QUIC Input"), &mut edit.disable_quic_input);
+                                                    bool_toggle_row(ui, i18n::t("禁用 P2P（disable_p2p）", "Disable P2P"), &mut edit.disable_p2p);
+                                                    bool_toggle_row(ui, i18n::t("仅允许 P2P（p2p_only）", "P2P Only"), &mut edit.p2p_only);
+                                                    bool_toggle_row(ui, i18n::t("按需打洞（lazy_p2p）", "Lazy P2P"), &mut edit.lazy_p2p);
+                                                    bool_toggle_row(ui, i18n::t("强制 P2P（need_p2p）", "Need P2P"), &mut edit.need_p2p);
+                                                    bool_toggle_row(ui, i18n::t("禁用 UDP 打洞（disable_udp_hole_punching）", "Disable UDP Hole Punching"), &mut edit.disable_udp_hole_punching);
+                                                    bool_toggle_row(ui, i18n::t("禁用 TCP 打洞（disable_tcp_hole_punching）", "Disable TCP Hole Punching"), &mut edit.disable_tcp_hole_punching);
+                                                    bool_toggle_row(ui, i18n::t("禁用对称 NAT 打洞（disable_sym_hole_punching）", "Disable Sym Hole Punching"), &mut edit.disable_sym_hole_punching);
+                                                    bool_toggle_row(ui, i18n::t("禁用 UPnP（disable_upnp）", "Disable UPnP"), &mut edit.disable_upnp);
+                                                });
+                                                glass_section(ui, i18n::t("加密、压缩与设备", "Crypto, Compression & Device"), |ui| {
+                                                    bool_toggle_row(ui, i18n::t("禁用加密（disable_encryption）", "Disable Encryption"), &mut edit.disable_encryption);
+                                                    text_row(ui, i18n::t("加密算法", "Encryption Algo"), &mut edit.encryption_algorithm, "aes-gcm / chacha20 / ...");
+                                                    ui.horizontal(|ui| {
+                                                        form_label(ui, i18n::t("数据压缩", "Compression"));
+                                                        let zstd = edit.data_compress_algo == 2;
+                                                        if let Some(p) = kit::segmented(
+                                                            ui,
+                                                            "remote-rpc-compress",
+                                                            &[i18n::t("无", "None"), "Zstd"],
+                                                            if zstd { 1 } else { 0 },
+                                                        ) {
+                                                            edit.data_compress_algo = if p == 1 { 2 } else { 1 };
+                                                        }
+                                                    });
+                                                    text_row(ui, i18n::t("网卡名称", "Device Name"), &mut edit.dev_name, "easytier0");
+                                                    ui.horizontal(|ui| {
+                                                        form_label(ui, i18n::t("MTU（0=默认）", "MTU (0=default)"));
+                                                        ui.add_sized([90.0, FORM_ROW_H], egui::DragValue::new(&mut edit.mtu).range(0..=9000));
+                                                    });
+                                                    ui.horizontal(|ui| {
+                                                        form_label(ui, i18n::t("接收限速 B/s", "Recv Limit B/s"));
+                                                        ui.add_sized([120.0, FORM_ROW_H], egui::DragValue::new(&mut edit.instance_recv_bps_limit).range(0..=u64::MAX));
+                                                    });
+                                                });
+                                                glass_section(ui, i18n::t("中继网络白名单", "Relay Network Whitelist"), |ui| {
+                                                    bool_toggle_row(ui, i18n::t("启用中继白名单", "Enable Relay Whitelist"), &mut edit.enable_relay_network_whitelist);
+                                                    if edit.enable_relay_network_whitelist {
+                                                        string_list(ui, &mut edit.relay_network_whitelist, "network-name");
+                                                    }
+                                                });
+                                                glass_section(ui, i18n::t("SOCKS5 与 VPN Portal", "SOCKS5 & VPN Portal"), |ui| {
+                                                    bool_toggle_row(ui, i18n::t("启用 SOCKS5 代理", "Enable SOCKS5"), &mut edit.enable_socks5);
+                                                    if edit.enable_socks5 {
+                                                        ui.horizontal(|ui| {
+                                                            form_label(ui, i18n::t("SOCKS5 端口", "SOCKS5 Port"));
+                                                            ui.add_sized([90.0, FORM_ROW_H], egui::DragValue::new(&mut edit.socks5_port).range(1..=65535));
+                                                        });
+                                                    }
+                                                    bool_toggle_row(ui, i18n::t("启用 VPN Portal (WireGuard)", "Enable VPN Portal"), &mut edit.enable_vpn_portal);
+                                                    if edit.enable_vpn_portal {
+                                                        ui.horizontal(|ui| {
+                                                            form_label(ui, i18n::t("监听端口", "Listen Port"));
+                                                            ui.add_sized([90.0, FORM_ROW_H], egui::DragValue::new(&mut edit.vpn_portal_listen_port).range(1..=65535));
+                                                        });
+                                                        ui.horizontal(|ui| {
+                                                            form_label(ui, i18n::t("客户端网段", "Client CIDR"));
+                                                            let w = (ui.available_width() - 80.0).max(120.0);
+                                                            ui.add_sized([w, FORM_ROW_H], egui::TextEdit::singleline(&mut edit.vpn_portal_client_network_addr).hint_text("10.14.14.0"));
+                                                            ui.label(RichText::new("/").size(FONT_BASE).color(DIM()));
+                                                            ui.add_sized([52.0, FORM_ROW_H], egui::DragValue::new(&mut edit.vpn_portal_client_network_len).range(1..=32));
+                                                        });
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    }
                                 });
                         }
 
                         ui.add_space(10.0);
-                        let dirty = match (&dlg.orig, &dlg.edit) {
-                            (Some(o), Some(e)) => {
-                                o.hostname != e.hostname
-                                    || o.ipv4_addr != e.ipv4_addr
-                                    || o.ipv4_len != e.ipv4_len
-                                    || o.proxy_cidrs != e.proxy_cidrs
-                                    || o.exit_nodes != e.exit_nodes
-                            }
-                            _ => false,
+                        let (dirty, needs_reload) = match (&dlg.orig, &dlg.edit) {
+                            (Some(o), Some(e)) => (e.is_dirty(o), e.has_full_only_changes(o)),
+                            _ => (false, false),
                         };
                         ui.horizontal(|ui| {
                             if kit::button(ui, kit::Btn::new(i18n::t("关闭", "Close")).width(72.0).height(30.0))
@@ -2711,19 +3002,31 @@ impl App {
                             {
                                 close = true;
                             }
+                            if dirty && needs_reload {
+                                ui.label(
+                                    RichText::new(i18n::t(
+                                        "含高级项修改，下发时远端将短暂重连",
+                                        "Includes advanced changes; remote will briefly reload",
+                                    ))
+                                    .size(FONT_XS)
+                                    .color(WARN()),
+                                );
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let save_lbl = if dlg.saving {
                                     i18n::t("下发中…", "Pushing…")
-                                } else if dirty {
-                                    i18n::t("保存并下发", "Save & Push")
-                                } else {
+                                } else if !dirty {
                                     i18n::t("无修改", "No Changes")
+                                } else if needs_reload {
+                                    i18n::t("重载并下发", "Reload & Push")
+                                } else {
+                                    i18n::t("热更新下发", "Hot Patch")
                                 };
                                 if kit::button(
                                     ui,
                                     kit::Btn::new(save_lbl)
                                         .kind(kit::BtnKind::Primary)
-                                        .width(110.0)
+                                        .width(116.0)
                                         .height(30.0)
                                         .enabled(dirty && !dlg.saving && !dlg.loading),
                                 )

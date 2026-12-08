@@ -1157,6 +1157,40 @@ mod windows_service {
                 ))
                 .map_err(|e| ("operation_failed", e))
             }
+            #[cfg(feature = "remote-rpc")]
+            "remote_config_update" => {
+                let host = req
+                    .payload
+                    .get("host")
+                    .and_then(|v| v.as_str())
+                    .ok_or(("invalid_request", "missing host".into()))?
+                    .to_owned();
+                let port = req
+                    .payload
+                    .get("port")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|p| u16::try_from(p).ok())
+                    .ok_or(("invalid_request", "invalid port".into()))?;
+                let instance_id = req
+                    .payload
+                    .get("instance_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or(("invalid_request", "missing instance_id".into()))?
+                    .to_owned();
+                let updates = req
+                    .payload
+                    .get("updates")
+                    .cloned()
+                    .ok_or(("invalid_request", "missing updates".into()))?;
+                let rt = rpc_runtime().map_err(|e| ("operation_failed", e))?;
+                rt.block_on(remote_rpc::update_remote_config(
+                    &host,
+                    port,
+                    &instance_id,
+                    updates,
+                ))
+                .map_err(|e| ("operation_failed", e))
+            }
             "get_task_status" => {
                 let id = req
                     .payload

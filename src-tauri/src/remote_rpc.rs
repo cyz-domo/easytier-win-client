@@ -24,11 +24,25 @@ use serde_json::Value;
 use easytier::proto::rpc_types::controller::Controller;
 use easytier::proto::{
     api::{
-        config::{ConfigRpc, ConfigRpcClientFactory, GetConfigRequest, PatchConfigRequest},
-        instance::{
-            InstanceIdentifier, ListPeerRequest, ListRouteRequest, PeerManageRpc,
-            PeerManageRpcClientFactory, ShowNodeInfoRequest,
+        config::{
+            AclPatch, ConfigPatchAction, ConfigRpc, ConfigRpcClientFactory, ExitNodePatch,
+            GetConfigRequest, InstanceConfigPatch, PatchConfigRequest, PortForwardPatch,
+            ProxyNetworkPatch, RoutePatch, StringPatch, UrlPatch,
         },
+        instance::{
+            AclManageRpc, AclManageRpcClientFactory, GetWhitelistRequest, InstanceIdentifier,
+            ListPeerRequest, ListRouteRequest, PeerManageRpc, PeerManageRpcClientFactory,
+            ShowNodeInfoRequest,
+        },
+        manage::{
+            ListNetworkInstanceMetaRequest, NetworkConfig, PortForwardConfig,
+            RunNetworkInstanceRequest, WebClientService, WebClientServiceClientFactory,
+        },
+    },
+    common::{
+        socket_addr, IpAddr as PbIpAddr, Ipv4Addr as PbIpv4Addr, Ipv4Inet as PbIpv4Inet,
+        Ipv6Addr as PbIpv6Addr, Ipv6Inet as PbIpv6Inet, PortForwardConfigPb,
+        SocketAddr as PbSocketAddr, SocketType, Url as PbUrl, Uuid as PbUuid,
     },
     rpc_impl::standalone::StandAloneClient,
     rpc_types::controller::BaseController,
@@ -189,7 +203,13 @@ fn is_allowed_ipv6(addr: Ipv6Addr) -> bool {
 fn is_allowed_service_method(service: &str, method: &str) -> bool {
     match service {
         "api.config.ConfigRpcService" => matches!(method, "get_config" | "patch_config"),
-        "api.instance.PeerManageRpcService" => matches!(method, "list_peer" | "list_route"),
+        "api.instance.PeerManageRpcService" => {
+            matches!(method, "list_peer" | "list_route" | "show_node_info")
+        }
+        "api.instance.AclManageRpcService" => matches!(method, "get_whitelist"),
+        "api.manage.WebClientService" => {
+            matches!(method, "list_network_instance_meta" | "run_network_instance")
+        }
         _ => false,
     }
 }
@@ -640,10 +660,13 @@ pub async fn discover_remote_instance(host: &str, port: u16, virtual_ip: &str) -
     }
 }
 
-/// Fetch the remote instance's full config (`get_config`).
+/// Fetch the remote instance's full config (`get_config`), plus best-effort
+/// TCP/UDP whitelist (`get_whitelist`) and writability (`list_network_instance_meta`).
 pub async fn load_remote_config(host: &str, port: u16, instance_id: &str) -> Result<Value, String> {
     let endpoint = endpoint_for(host, port).map_err(|e| e.to_string())?;
     let ident = instance_identifier(instance_id).map_err(|e| e.to_string())?;
+    let inst_uuid = uuid::Uuid::parse_str(instance_id)
+        .map_err(|_| format!("invalid remote instance id: {instance_id}"))?;
     let result = call_with_endpoint(&endpoint, &format!("rpc-{host}-{port}"), "get_config", |client| {
         let ident = ident.clone();
         Box::pin(async move {
@@ -652,10 +675,55 @@ pub async fn load_remote_config(host: &str, port: u16, instance_id: &str) -> Res
                 .await
                 .map_err(|e| format!("connect failed: {e:#}"))?;
             let response = stub
-                .get_config(rpc_controller(), GetConfigRequest { instance: Some(ident) })
+                .get_config(rpc_controller(), GetConfigRequest { instance: Some(ident.clone()) })
                 .await
                 .map_err(|e| format!("get_config failed: {e:#}"))?;
-            serde_json::to_value(response).map_err(|e| format!("failed to encode config: {e}"))
+            let mut val =
+                serde_json::to_value(response).map_err(|e| format!("failed to encode config: {e}"))?;
+
+            // Best-effort: fetch TCP/UDP port whitelists (not included in NetworkConfig).
+            let (tcp_wl, udp_wl) = match client
+                .scoped_client::<AclManageRpcClientFactory<BaseController>>("".to_string())
+                .await
+            {
+                Ok(acl_stub) => match acl_stub
+                    .get_whitelist(rpc_controller(), GetWhitelistRequest { instance: Some(ident) })
+                    .await
+                {
+                    Ok(wl) => (wl.tcp_ports, wl.udp_ports),
+                    Err(_) => (Vec::new(), Vec::new()),
+                },
+                Err(_) => (Vec::new(), Vec::new()),
+            };
+
+            // Best-effort: check ConfigFilePermission::READ_ONLY (bit 0) via WebClientService.
+            let can_overwrite = match client
+                .scoped_client::<WebClientServiceClientFactory<BaseController>>("".to_string())
+                .await
+            {
+                Ok(web_stub) => match web_stub
+                    .list_network_instance_meta(
+                        rpc_controller(),
+                        ListNetworkInstanceMetaRequest { inst_ids: vec![PbUuid::from(inst_uuid)] },
+                    )
+                    .await
+                {
+                    Ok(resp) => resp
+                        .metas
+                        .first()
+                        .map(|m| (m.config_permission & 1) == 0)
+                        .unwrap_or(false),
+                    Err(_) => false,
+                },
+                Err(_) => false,
+            };
+
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("tcp_whitelist".to_string(), serde_json::json!(tcp_wl));
+                obj.insert("udp_whitelist".to_string(), serde_json::json!(udp_wl));
+                obj.insert("can_overwrite".to_string(), serde_json::json!(can_overwrite));
+            }
+            Ok(val)
         })
     })
     .await;
@@ -670,18 +738,62 @@ pub async fn load_remote_config(host: &str, port: u16, instance_id: &str) -> Res
     }
 }
 
-/// Allowed top-level keys inside an `InstanceConfigPatch`.
+/// Allowed top-level keys inside a semantic remote patch request.
 const ALLOWED_PATCH_KEYS: &[&str] = &[
     "hostname",
     "ipv4",
+    "ipv6",
     "port_forwards",
-    "proxy_networks",
+    "proxy_networks_add",
+    "proxy_networks_remove",
     "routes",
     "exit_nodes",
     "mapped_listeners",
-    "connectors",
+    "connectors_add",
+    "connectors_remove",
+    "tcp_whitelist",
+    "udp_whitelist",
+    "disable_relay_data",
+    "ipv6_public_addr_provider",
     "ipv6_public_addr_auto",
+    "ipv6_public_addr_prefix",
 ];
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SemanticPortForward {
+    proto: String,
+    bind_ip: String,
+    bind_port: u16,
+    dst_ip: String,
+    dst_port: u16,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SemanticConfigPatch {
+    hostname: Option<String>,
+    ipv4: Option<String>,
+    ipv6: Option<String>,
+    port_forwards: Option<Vec<SemanticPortForward>>,
+    #[serde(default)]
+    proxy_networks_add: Vec<String>,
+    #[serde(default)]
+    proxy_networks_remove: Vec<String>,
+    routes: Option<Vec<String>>,
+    exit_nodes: Option<Vec<String>>,
+    mapped_listeners: Option<Vec<String>>,
+    #[serde(default)]
+    connectors_add: Vec<String>,
+    #[serde(default)]
+    connectors_remove: Vec<String>,
+    tcp_whitelist: Option<Vec<String>>,
+    udp_whitelist: Option<Vec<String>>,
+    disable_relay_data: Option<bool>,
+    ipv6_public_addr_provider: Option<bool>,
+    ipv6_public_addr_auto: Option<bool>,
+    ipv6_public_addr_prefix: Option<String>,
+}
 
 /// Validate the patch object from the frontend against the allowed key set.
 fn validate_patch(patch: &Value) -> Result<(), RpcError> {
@@ -696,28 +808,280 @@ fn validate_patch(patch: &Value) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Apply a config patch to the remote instance (`patch_config`).
-pub async fn patch_remote_config(host: &str, port: u16, instance_id: &str, patch: Value) -> Result<Value, String> {
-    let endpoint = endpoint_for(host, port).map_err(|e| e.to_string())?;
-    let mut patch_value = patch;
-    validate_patch(&patch_value).map_err(|e| e.to_string())?;
-    let ident = instance_identifier(instance_id).map_err(|e| e.to_string())?;
-    // The frontend sends a JSON object keyed by InstanceConfigPatch field
-    // names; ensure repeated fields default to [] so serde does not reject missing fields.
-    if let Some(obj) = patch_value.as_object_mut() {
-        for key in [
-            "port_forwards",
-            "proxy_networks",
-            "routes",
-            "exit_nodes",
-            "mapped_listeners",
-            "connectors",
-        ] {
-            obj.entry(key).or_insert_with(|| serde_json::json!([]));
+fn parse_ipv4_inet(raw: &str) -> Result<PbIpv4Inet, RpcError> {
+    let s = raw.trim();
+    let (ip_str, len) = match s.split_once('/') {
+        Some((a, l)) => {
+            let len = l
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| RpcError::Validate(format!("无效的 IPv4 前缀长度：{s}")))?;
+            if len > 32 {
+                return Err(RpcError::Validate(format!("无效的 IPv4 前缀长度：{s}")));
+            }
+            (a.trim(), len)
+        }
+        None => (s, 24),
+    };
+    let addr: Ipv4Addr = ip_str
+        .parse()
+        .map_err(|_| RpcError::Validate(format!("无效的 IPv4 地址：{s}")))?;
+    Ok(PbIpv4Inet {
+        address: Some(PbIpv4Addr::from(addr)),
+        network_length: len,
+    })
+}
+
+fn parse_ipv6_inet(raw: &str) -> Result<PbIpv6Inet, RpcError> {
+    let s = raw.trim();
+    let (ip_str, len) = match s.split_once('/') {
+        Some((a, l)) => {
+            let len = l
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| RpcError::Validate(format!("无效的 IPv6 前缀长度：{s}")))?;
+            if len > 128 {
+                return Err(RpcError::Validate(format!("无效的 IPv6 前缀长度：{s}")));
+            }
+            (a.trim(), len)
+        }
+        None => (s, 64),
+    };
+    let addr: Ipv6Addr = ip_str
+        .parse()
+        .map_err(|_| RpcError::Validate(format!("无效的 IPv6 地址：{s}")))?;
+    Ok(PbIpv6Inet {
+        address: Some(PbIpv6Addr::from(addr)),
+        network_length: len,
+    })
+}
+
+fn parse_pb_socket_addr(ip_str: &str, port: u16) -> Result<PbSocketAddr, RpcError> {
+    let clean = ip_str.trim().trim_start_matches('[').trim_end_matches(']');
+    let ip: IpAddr = clean
+        .parse()
+        .map_err(|_| RpcError::Validate(format!("无效的端口转发 IP 地址：{ip_str}")))?;
+    let pb_ip = match ip {
+        IpAddr::V4(v4) => socket_addr::Ip::Ipv4(PbIpv4Addr::from(v4)),
+        IpAddr::V6(v6) => socket_addr::Ip::Ipv6(PbIpv6Addr::from(v6)),
+    };
+    Ok(PbSocketAddr {
+        ip: Some(pb_ip),
+        port: u32::from(port),
+    })
+}
+
+fn parse_proxy_entry(raw: &str) -> Result<(PbIpv4Inet, Option<PbIpv4Inet>), RpcError> {
+    let s = raw.trim();
+    if let Some((src, mapped)) = s.split_once("->") {
+        Ok((parse_ipv4_inet(src)?, Some(parse_ipv4_inet(mapped)?)))
+    } else {
+        Ok((parse_ipv4_inet(s)?, None))
+    }
+}
+
+fn parse_pb_url(raw: &str) -> Result<PbUrl, RpcError> {
+    let parsed = url::Url::parse(raw.trim())
+        .map_err(|e| RpcError::Validate(format!("无效的 URL `{raw}`：{e}")))?;
+    Ok(PbUrl::from(parsed))
+}
+
+fn build_instance_config_patch(patch_value: Value) -> Result<InstanceConfigPatch, RpcError> {
+    validate_patch(&patch_value)?;
+    let sem: SemanticConfigPatch = serde_json::from_value(patch_value)
+        .map_err(|e| RpcError::Validate(format!("invalid patch payload: {e}")))?;
+
+    let mut out = InstanceConfigPatch::default();
+    out.hostname = sem.hostname;
+    if let Some(v4) = sem.ipv4 {
+        if !v4.trim().is_empty() {
+            out.ipv4 = Some(parse_ipv4_inet(&v4)?);
         }
     }
-    let patch_typed: easytier::proto::api::config::InstanceConfigPatch =
-        serde_json::from_value(patch_value).map_err(|e| format!("invalid patch payload: {e}"))?;
+    if let Some(v6) = sem.ipv6 {
+        if !v6.trim().is_empty() {
+            out.ipv6 = Some(parse_ipv6_inet(&v6)?);
+        }
+    }
+
+    // Proxy networks: diff-based REMOVE + ADD (avoids EasyTier v2.6.4 CLEAR-without-cidr skip bug).
+    for raw in &sem.proxy_networks_remove {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let (cidr, mapped_cidr) = parse_proxy_entry(raw)?;
+        out.proxy_networks.push(ProxyNetworkPatch {
+            action: ConfigPatchAction::Remove as i32,
+            cidr: Some(cidr),
+            mapped_cidr,
+        });
+    }
+    for raw in &sem.proxy_networks_add {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let (cidr, mapped_cidr) = parse_proxy_entry(raw)?;
+        out.proxy_networks.push(ProxyNetworkPatch {
+            action: ConfigPatchAction::Add as i32,
+            cidr: Some(cidr),
+            mapped_cidr,
+        });
+    }
+
+    // Connectors: diff-based REMOVE + ADD (avoids EasyTier v2.6.4 CLEAR-without-url early-return bug).
+    for raw in &sem.connectors_remove {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        out.connectors.push(UrlPatch {
+            action: ConfigPatchAction::Remove as i32,
+            url: Some(parse_pb_url(raw)?),
+        });
+    }
+    for raw in &sem.connectors_add {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        out.connectors.push(UrlPatch {
+            action: ConfigPatchAction::Add as i32,
+            url: Some(parse_pb_url(raw)?),
+        });
+    }
+
+    // Routes: CLEAR + ADD
+    if let Some(routes) = sem.routes {
+        out.routes.push(RoutePatch {
+            action: ConfigPatchAction::Clear as i32,
+            cidr: None,
+        });
+        for raw in routes {
+            if raw.trim().is_empty() {
+                continue;
+            }
+            out.routes.push(RoutePatch {
+                action: ConfigPatchAction::Add as i32,
+                cidr: Some(parse_ipv4_inet(&raw)?),
+            });
+        }
+    }
+
+    // Exit nodes: CLEAR + ADD (supports IPv4 and IPv6)
+    if let Some(exit_nodes) = sem.exit_nodes {
+        out.exit_nodes.push(ExitNodePatch {
+            action: ConfigPatchAction::Clear as i32,
+            node: None,
+        });
+        for raw in exit_nodes {
+            let s = raw.trim();
+            if s.is_empty() {
+                continue;
+            }
+            let ip_str = s.split('/').next().unwrap_or(s).trim();
+            let ip: IpAddr = ip_str
+                .parse()
+                .map_err(|_| RpcError::Validate(format!("无效的出口节点 IP：{s}")))?;
+            out.exit_nodes.push(ExitNodePatch {
+                action: ConfigPatchAction::Add as i32,
+                node: Some(PbIpAddr::from(ip)),
+            });
+        }
+    }
+
+    // Mapped listeners: CLEAR + ADD
+    if let Some(listeners) = sem.mapped_listeners {
+        out.mapped_listeners.push(UrlPatch {
+            action: ConfigPatchAction::Clear as i32,
+            url: None,
+        });
+        for raw in listeners {
+            if raw.trim().is_empty() {
+                continue;
+            }
+            out.mapped_listeners.push(UrlPatch {
+                action: ConfigPatchAction::Add as i32,
+                url: Some(parse_pb_url(&raw)?),
+            });
+        }
+    }
+
+    // Port forwards: CLEAR + ADD
+    if let Some(forwards) = sem.port_forwards {
+        out.port_forwards.push(PortForwardPatch {
+            action: ConfigPatchAction::Clear as i32,
+            cfg: None,
+        });
+        for pf in forwards {
+            let socket_type = match pf.proto.trim().to_ascii_lowercase().as_str() {
+                "udp" => SocketType::Udp as i32,
+                "tcp" | "" => SocketType::Tcp as i32,
+                other => {
+                    return Err(RpcError::Validate(format!(
+                        "端口转发协议仅支持 tcp 或 udp：{other}"
+                    )))
+                }
+            };
+            let bind_addr = parse_pb_socket_addr(&pf.bind_ip, pf.bind_port)?;
+            let dst_addr = parse_pb_socket_addr(&pf.dst_ip, pf.dst_port)?;
+            out.port_forwards.push(PortForwardPatch {
+                action: ConfigPatchAction::Add as i32,
+                cfg: Some(PortForwardConfigPb {
+                    bind_addr: Some(bind_addr),
+                    dst_addr: Some(dst_addr),
+                    socket_type,
+                }),
+            });
+        }
+    }
+
+    // TCP/UDP port whitelists via AclPatch
+    if sem.tcp_whitelist.is_some() || sem.udp_whitelist.is_some() {
+        let mut acl_patch = AclPatch::default();
+        if let Some(tcp) = sem.tcp_whitelist {
+            acl_patch.tcp_whitelist.push(StringPatch {
+                action: ConfigPatchAction::Clear as i32,
+                value: String::new(),
+            });
+            for entry in tcp {
+                let s = entry.trim();
+                if !s.is_empty() {
+                    acl_patch.tcp_whitelist.push(StringPatch {
+                        action: ConfigPatchAction::Add as i32,
+                        value: s.to_owned(),
+                    });
+                }
+            }
+        }
+        if let Some(udp) = sem.udp_whitelist {
+            acl_patch.udp_whitelist.push(StringPatch {
+                action: ConfigPatchAction::Clear as i32,
+                value: String::new(),
+            });
+            for entry in udp {
+                let s = entry.trim();
+                if !s.is_empty() {
+                    acl_patch.udp_whitelist.push(StringPatch {
+                        action: ConfigPatchAction::Add as i32,
+                        value: s.to_owned(),
+                    });
+                }
+            }
+        }
+        out.acl = Some(acl_patch);
+    }
+
+    out.disable_relay_data = sem.disable_relay_data;
+    out.ipv6_public_addr_provider = sem.ipv6_public_addr_provider;
+    out.ipv6_public_addr_auto = sem.ipv6_public_addr_auto;
+    out.ipv6_public_addr_prefix = sem.ipv6_public_addr_prefix;
+
+    Ok(out)
+}
+
+/// Apply a hot config patch to the remote instance (`ConfigRpc::patch_config`).
+pub async fn patch_remote_config(host: &str, port: u16, instance_id: &str, patch: Value) -> Result<Value, String> {
+    let endpoint = endpoint_for(host, port).map_err(|e| e.to_string())?;
+    let patch_typed = build_instance_config_patch(patch).map_err(|e| e.to_string())?;
+    let ident = instance_identifier(instance_id).map_err(|e| e.to_string())?;
     let result = call_with_endpoint(&endpoint, &format!("rpc-{host}-{port}"), "patch_config", |client| {
         let ident = ident.clone();
         let patch_typed = patch_typed.clone();
@@ -728,7 +1092,7 @@ pub async fn patch_remote_config(host: &str, port: u16, instance_id: &str, patch
                 .map_err(|e| format!("connect failed: {e:#}"))?;
             let response = stub
                 .patch_config(
-                                        rpc_controller(),
+                    rpc_controller(),
                     PatchConfigRequest { patch: Some(patch_typed), instance: Some(ident) },
                 )
                 .await
@@ -737,6 +1101,236 @@ pub async fn patch_remote_config(host: &str, port: u16, instance_id: &str, patch
         })
     })
     .await;
+    match result {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            if matches!(e, RpcError::Unavailable(_)) {
+                set_connect_cooldown(&endpoint, e.to_string());
+            }
+            Err(e.to_string())
+        }
+    }
+}
+
+/// Forbidden keys that must never be modified over remote RPC (to prevent
+/// disconnecting the remote peer from the virtual network).
+const FORBIDDEN_UPDATE_KEYS: &[&str] = &[
+    "network_name",
+    "network_secret",
+    "instance_id",
+    "secure_mode",
+    "credential_file",
+];
+
+fn apply_network_config_updates(base: &mut NetworkConfig, updates: &Value) -> Result<(), RpcError> {
+    let Some(obj) = updates.as_object() else {
+        return Err(RpcError::Denied("updates must be a JSON object".into()));
+    };
+    for &forbidden in FORBIDDEN_UPDATE_KEYS {
+        if obj.contains_key(forbidden) {
+            return Err(RpcError::Denied(format!(
+                "field `{forbidden}` cannot be modified remotely"
+            )));
+        }
+    }
+
+    let orig_name = base.network_name.clone();
+    let orig_secret = base.network_secret.clone();
+    let orig_id = base.instance_id.clone();
+
+    let get_bool = |k: &str| obj.get(k).and_then(Value::as_bool);
+    let get_str = |k: &str| obj.get(k).and_then(Value::as_str).map(str::to_owned);
+    let get_i32 = |k: &str| obj.get(k).and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok());
+    let get_u64 = |k: &str| obj.get(k).and_then(Value::as_u64);
+    let get_str_vec = |k: &str| -> Option<Vec<String>> {
+        obj.get(k).and_then(Value::as_array).map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+    };
+
+    if let Some(v) = get_str("hostname") { base.hostname = Some(v); }
+    if let Some(v) = get_bool("dhcp") { base.dhcp = Some(v); }
+    if let Some(v) = get_str("virtual_ipv4") {
+        base.virtual_ipv4 = if v.trim().is_empty() { None } else { Some(v.trim().to_owned()) };
+    }
+    if let Some(v) = get_i32("network_length") { base.network_length = Some(v); }
+    if let Some(v) = get_str_vec("peer_urls") {
+        // NetworkingMethod::Manual (1) uses peer_urls directly.
+        base.networking_method = Some(1);
+        base.peer_urls = v;
+    }
+    if let Some(v) = get_str_vec("listener_urls") { base.listener_urls = v; }
+    if let Some(v) = get_str_vec("proxy_cidrs") { base.proxy_cidrs = v; }
+    if let Some(v) = get_str_vec("routes") {
+        base.enable_manual_routes = Some(!v.is_empty());
+        base.routes = v;
+    }
+    if let Some(v) = get_bool("enable_manual_routes") { base.enable_manual_routes = Some(v); }
+    if let Some(v) = get_str_vec("exit_nodes") { base.exit_nodes = v; }
+    if let Some(v) = get_str_vec("mapped_listeners") { base.mapped_listeners = v; }
+    if let Some(arr) = obj.get("port_forwards").and_then(Value::as_array) {
+        let mut pfs = Vec::with_capacity(arr.len());
+        for item in arr {
+            let pf: SemanticPortForward = serde_json::from_value(item.clone())
+                .map_err(|e| RpcError::Validate(format!("invalid port_forward: {e}")))?;
+            pfs.push(PortForwardConfig {
+                bind_ip: pf.bind_ip,
+                bind_port: u32::from(pf.bind_port),
+                dst_ip: pf.dst_ip,
+                dst_port: u32::from(pf.dst_port),
+                proto: if pf.proto.trim().is_empty() { "tcp".to_owned() } else { pf.proto.trim().to_ascii_lowercase() },
+            });
+        }
+        base.port_forwards = pfs;
+    }
+
+    if let Some(v) = get_bool("enable_vpn_portal") { base.enable_vpn_portal = Some(v); }
+    if let Some(v) = get_i32("vpn_portal_listen_port") { base.vpn_portal_listen_port = Some(v); }
+    if let Some(v) = get_str("vpn_portal_client_network_addr") {
+        base.vpn_portal_client_network_addr = Some(v);
+    }
+    if let Some(v) = get_i32("vpn_portal_client_network_len") {
+        base.vpn_portal_client_network_len = Some(v);
+    }
+
+    if let Some(v) = get_bool("enable_socks5") { base.enable_socks5 = Some(v); }
+    if let Some(v) = get_i32("socks5_port") { base.socks5_port = Some(v); }
+    if let Some(v) = get_i32("mtu") {
+        base.mtu = if v > 0 { Some(v) } else { None };
+    }
+    if let Some(v) = get_str("dev_name") {
+        base.dev_name = if v.trim().is_empty() { None } else { Some(v.trim().to_owned()) };
+    }
+
+    if let Some(v) = get_bool("latency_first") { base.latency_first = Some(v); }
+    if let Some(v) = get_bool("use_smoltcp") { base.use_smoltcp = Some(v); }
+    if let Some(v) = get_bool("disable_ipv6") { base.disable_ipv6 = Some(v); }
+    if let Some(v) = get_bool("enable_kcp_proxy") { base.enable_kcp_proxy = Some(v); }
+    if let Some(v) = get_bool("disable_kcp_input") { base.disable_kcp_input = Some(v); }
+    if let Some(v) = get_bool("enable_quic_proxy") { base.enable_quic_proxy = Some(v); }
+    if let Some(v) = get_bool("disable_quic_input") { base.disable_quic_input = Some(v); }
+    if let Some(v) = get_bool("disable_p2p") { base.disable_p2p = Some(v); }
+    if let Some(v) = get_bool("p2p_only") { base.p2p_only = Some(v); }
+    if let Some(v) = get_bool("lazy_p2p") { base.lazy_p2p = Some(v); }
+    if let Some(v) = get_bool("need_p2p") { base.need_p2p = Some(v); }
+    if let Some(v) = get_bool("bind_device") { base.bind_device = Some(v); }
+    if let Some(v) = get_bool("no_tun") { base.no_tun = Some(v); }
+    if let Some(v) = get_bool("enable_exit_node") { base.enable_exit_node = Some(v); }
+    if let Some(v) = get_bool("relay_all_peer_rpc") { base.relay_all_peer_rpc = Some(v); }
+    if let Some(v) = get_bool("multi_thread") { base.multi_thread = Some(v); }
+    if let Some(v) = get_bool("enable_relay_network_whitelist") {
+        base.enable_relay_network_whitelist = Some(v);
+    }
+    if let Some(v) = get_str_vec("relay_network_whitelist") {
+        base.relay_network_whitelist = v;
+    }
+    if let Some(v) = get_bool("proxy_forward_by_system") { base.proxy_forward_by_system = Some(v); }
+    if let Some(v) = get_bool("disable_encryption") { base.disable_encryption = Some(v); }
+    if let Some(v) = get_str("encryption_algorithm") {
+        base.encryption_algorithm = if v.trim().is_empty() { None } else { Some(v.trim().to_owned()) };
+    }
+    if let Some(v) = get_i32("data_compress_algo") { base.data_compress_algo = Some(v); }
+    if let Some(v) = get_bool("disable_udp_hole_punching") {
+        base.disable_udp_hole_punching = Some(v);
+    }
+    if let Some(v) = get_bool("disable_tcp_hole_punching") {
+        base.disable_tcp_hole_punching = Some(v);
+    }
+    if let Some(v) = get_bool("disable_sym_hole_punching") {
+        base.disable_sym_hole_punching = Some(v);
+    }
+    if let Some(v) = get_bool("disable_upnp") { base.disable_upnp = Some(v); }
+    if let Some(v) = get_bool("enable_magic_dns") { base.enable_magic_dns = Some(v); }
+    if let Some(v) = get_bool("enable_private_mode") { base.enable_private_mode = Some(v); }
+    if let Some(v) = get_bool("enable_udp_broadcast_relay") {
+        base.enable_udp_broadcast_relay = Some(v);
+    }
+    if let Some(v) = get_bool("disable_relay_data") { base.disable_relay_data = Some(v); }
+    if let Some(v) = get_u64("instance_recv_bps_limit") {
+        base.instance_recv_bps_limit = if v > 0 { Some(v) } else { None };
+    }
+    if let Some(v) = get_bool("ipv6_public_addr_provider") {
+        base.ipv6_public_addr_provider = Some(v);
+    }
+    if let Some(v) = get_bool("ipv6_public_addr_auto") { base.ipv6_public_addr_auto = Some(v); }
+    if let Some(v) = get_str("ipv6_public_addr_prefix") {
+        base.ipv6_public_addr_prefix = if v.trim().is_empty() { None } else { Some(v.trim().to_owned()) };
+    }
+
+    // Hard guarantee: never alter network identity over remote RPC.
+    base.network_name = orig_name;
+    base.network_secret = orig_secret;
+    base.instance_id = orig_id;
+
+    Ok(())
+}
+
+/// Overwrite the remote instance's `NetworkConfig` via `WebClientService::run_network_instance`.
+/// Always fetches the authoritative remote config first and preserves `network_name` / `network_secret`.
+/// Only succeeds on writable remote instances (`can_overwrite == true`).
+pub async fn update_remote_config(
+    host: &str,
+    port: u16,
+    instance_id: &str,
+    updates: Value,
+) -> Result<Value, String> {
+    let endpoint = endpoint_for(host, port).map_err(|e| e.to_string())?;
+    let ident = instance_identifier(instance_id).map_err(|e| e.to_string())?;
+    let inst_uuid = uuid::Uuid::parse_str(instance_id)
+        .map_err(|_| format!("invalid remote instance id: {instance_id}"))?;
+    // Pre-validate forbidden keys before hitting the network.
+    if let Some(obj) = updates.as_object() {
+        for &forbidden in FORBIDDEN_UPDATE_KEYS {
+            if obj.contains_key(forbidden) {
+                return Err(format!("field `{forbidden}` cannot be modified remotely"));
+            }
+        }
+    } else {
+        return Err("updates must be a JSON object".into());
+    }
+
+    let result = call_with_endpoint(&endpoint, &format!("rpc-{host}-{port}"), "run_network_instance", |client| {
+        let ident = ident.clone();
+        let updates = updates.clone();
+        Box::pin(async move {
+            let cfg_stub = client
+                .scoped_client::<ConfigRpcClientFactory<BaseController>>("".to_string())
+                .await
+                .map_err(|e| format!("connect failed: {e:#}"))?;
+            let current = cfg_stub
+                .get_config(rpc_controller(), GetConfigRequest { instance: Some(ident) })
+                .await
+                .map_err(|e| format!("get_config failed: {e:#}"))?;
+            let mut merged = current
+                .config
+                .ok_or_else(|| "remote instance returned empty config".to_string())?;
+            apply_network_config_updates(&mut merged, &updates).map_err(|e| e.to_string())?;
+
+            let web_stub = client
+                .scoped_client::<WebClientServiceClientFactory<BaseController>>("".to_string())
+                .await
+                .map_err(|e| format!("connect failed: {e:#}"))?;
+            web_stub
+                .run_network_instance(
+                    rpc_controller(),
+                    RunNetworkInstanceRequest {
+                        inst_id: Some(PbUuid::from(inst_uuid)),
+                        config: Some(merged),
+                        overwrite: true,
+                        source: 0,
+                    },
+                )
+                .await
+                .map_err(|e| format!("run_network_instance failed: {e:#}"))?;
+            Ok(serde_json::json!({ "ok": true }))
+        })
+    })
+    .await;
+
     match result {
         Ok(v) => Ok(v),
         Err(e) => {
@@ -815,24 +1409,58 @@ mod tests {
 
     #[test]
     fn test_patch_payload_deserialization() {
-        let mut patch_value = serde_json::json!({
-            "hostname": "test2"
+        let patch_value = serde_json::json!({
+            "hostname": "test2",
+            "ipv4": "10.126.126.2/24",
+            "ipv6": "fd00::2/64",
+            "connectors_add": ["tcp://1.2.3.4:11010"],
+            "connectors_remove": ["udp://5.6.7.8:11010"],
+            "proxy_networks_add": ["192.168.1.0/24->10.1.1.0/24"],
+            "routes": ["172.16.0.0/16"],
+            "exit_nodes": ["10.126.126.1", "fd00::1"],
+            "mapped_listeners": ["tcp://1.2.3.4:11010"],
+            "port_forwards": [{
+                "proto": "tcp",
+                "bind_ip": "0.0.0.0",
+                "bind_port": 8080,
+                "dst_ip": "10.126.126.2",
+                "dst_port": 80
+            }],
+            "tcp_whitelist": ["80", "443"],
+            "udp_whitelist": ["53"],
+            "disable_relay_data": true,
+            "ipv6_public_addr_auto": true
         });
-        if let Some(obj) = patch_value.as_object_mut() {
-            for key in [
-                "port_forwards",
-                "proxy_networks",
-                "routes",
-                "exit_nodes",
-                "mapped_listeners",
-                "connectors",
-            ] {
-                obj.entry(key).or_insert_with(|| serde_json::json!([]));
-            }
-        }
-        let res: Result<easytier::proto::api::config::InstanceConfigPatch, _> = serde_json::from_value(patch_value);
-        assert!(res.is_ok(), "Failed to deserialize: {:?}", res.err());
-        let patch = res.unwrap();
+        let patch = build_instance_config_patch(patch_value).expect("should build patch");
         assert_eq!(patch.hostname, Some("test2".to_string()));
+        assert_eq!(patch.connectors.len(), 2);
+        assert_eq!(patch.proxy_networks.len(), 1);
+        assert!(patch.proxy_networks[0].mapped_cidr.is_some());
+        assert_eq!(patch.exit_nodes.len(), 3); // CLEAR + 2 ADDs
+        assert_eq!(patch.port_forwards.len(), 2); // CLEAR + 1 ADD
+        assert!(patch.acl.is_some());
+        assert_eq!(patch.disable_relay_data, Some(true));
+    }
+
+    #[test]
+    fn update_network_config_locks_identity() {
+        let mut base = NetworkConfig {
+            network_name: Some("my-net".to_string()),
+            network_secret: Some("top-secret".to_string()),
+            instance_id: Some("id-1".to_string()),
+            ..Default::default()
+        };
+        assert!(apply_network_config_updates(&mut base, &serde_json::json!({"network_name": "evil"})).is_err());
+        assert!(apply_network_config_updates(&mut base, &serde_json::json!({"network_secret": "evil"})).is_err());
+        apply_network_config_updates(
+            &mut base,
+            &serde_json::json!({"hostname": "new-host", "latency_first": true, "mtu": 1380}),
+        )
+        .expect("allowed updates should succeed");
+        assert_eq!(base.hostname.as_deref(), Some("new-host"));
+        assert_eq!(base.latency_first, Some(true));
+        assert_eq!(base.mtu, Some(1380));
+        assert_eq!(base.network_name.as_deref(), Some("my-net"));
+        assert_eq!(base.network_secret.as_deref(), Some("top-secret"));
     }
 }

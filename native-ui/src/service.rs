@@ -1374,15 +1374,167 @@ pub fn format_speed(mb_per_s: f32) -> String {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemotePortForward {
+    pub proto: String,
+    pub bind_ip: String,
+    pub bind_port: u16,
+    pub dst_ip: String,
+    pub dst_port: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteSaveMode {
+    NoChange,
+    HotPatch,
+    FullReload,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RemoteConfigEdit {
     pub instance_id: String,
     pub port: u16,
+    /// True when the remote instance's config is writable (`RunNetworkInstance` allowed).
+    pub can_overwrite: bool,
+    /// Read-only display of remote network name (never editable via RPC).
+    pub network_name: String,
+
+    // --- Hot-patchable fields (ConfigRpc::PatchConfig, zero downtime, all nodes) ---
     pub hostname: String,
     pub ipv4_addr: String,
     pub ipv4_len: u8,
+    pub ipv6_addr: String,
+    pub peer_urls: Vec<String>,
+    pub mapped_listeners: Vec<String>,
     pub proxy_cidrs: Vec<String>,
+    pub routes: Vec<String>,
     pub exit_nodes: Vec<String>,
+    pub port_forwards: Vec<RemotePortForward>,
+    pub tcp_whitelist: Vec<String>,
+    pub udp_whitelist: Vec<String>,
+    pub disable_relay_data: bool,
+    pub ipv6_public_addr_provider: bool,
+    pub ipv6_public_addr_auto: bool,
+    pub ipv6_public_addr_prefix: String,
+
+    // --- Full-reload fields (WebClientService::RunNetworkInstance, writable nodes only) ---
+    pub dhcp: bool,
+    pub listener_urls: Vec<String>,
+    pub dev_name: String,
+    pub mtu: u32,
+    pub latency_first: bool,
+    pub enable_exit_node: bool,
+    pub no_tun: bool,
+    pub use_smoltcp: bool,
+    pub disable_ipv6: bool,
+    pub enable_kcp_proxy: bool,
+    pub disable_kcp_input: bool,
+    pub enable_quic_proxy: bool,
+    pub disable_quic_input: bool,
+    pub disable_p2p: bool,
+    pub p2p_only: bool,
+    pub lazy_p2p: bool,
+    pub need_p2p: bool,
+    pub bind_device: bool,
+    pub relay_all_peer_rpc: bool,
+    pub multi_thread: bool,
+    pub enable_relay_network_whitelist: bool,
+    pub relay_network_whitelist: Vec<String>,
+    pub proxy_forward_by_system: bool,
+    pub disable_encryption: bool,
+    pub encryption_algorithm: String,
+    pub data_compress_algo: i32,
+    pub disable_udp_hole_punching: bool,
+    pub disable_tcp_hole_punching: bool,
+    pub disable_sym_hole_punching: bool,
+    pub disable_upnp: bool,
+    pub enable_magic_dns: bool,
+    pub enable_private_mode: bool,
+    pub enable_udp_broadcast_relay: bool,
+    pub instance_recv_bps_limit: u64,
+    pub enable_socks5: bool,
+    pub socks5_port: u16,
+    pub enable_vpn_portal: bool,
+    pub vpn_portal_listen_port: u16,
+    pub vpn_portal_client_network_addr: String,
+    pub vpn_portal_client_network_len: u8,
+}
+
+impl RemoteConfigEdit {
+    pub fn has_full_only_changes(&self, orig: &Self) -> bool {
+        self.dhcp != orig.dhcp
+            || clean_vec(&self.listener_urls) != clean_vec(&orig.listener_urls)
+            || self.dev_name.trim() != orig.dev_name.trim()
+            || self.mtu != orig.mtu
+            || self.latency_first != orig.latency_first
+            || self.enable_exit_node != orig.enable_exit_node
+            || self.no_tun != orig.no_tun
+            || self.use_smoltcp != orig.use_smoltcp
+            || self.disable_ipv6 != orig.disable_ipv6
+            || self.enable_kcp_proxy != orig.enable_kcp_proxy
+            || self.disable_kcp_input != orig.disable_kcp_input
+            || self.enable_quic_proxy != orig.enable_quic_proxy
+            || self.disable_quic_input != orig.disable_quic_input
+            || self.disable_p2p != orig.disable_p2p
+            || self.p2p_only != orig.p2p_only
+            || self.lazy_p2p != orig.lazy_p2p
+            || self.need_p2p != orig.need_p2p
+            || self.bind_device != orig.bind_device
+            || self.relay_all_peer_rpc != orig.relay_all_peer_rpc
+            || self.multi_thread != orig.multi_thread
+            || self.enable_relay_network_whitelist != orig.enable_relay_network_whitelist
+            || clean_vec(&self.relay_network_whitelist) != clean_vec(&orig.relay_network_whitelist)
+            || self.proxy_forward_by_system != orig.proxy_forward_by_system
+            || self.disable_encryption != orig.disable_encryption
+            || self.encryption_algorithm.trim() != orig.encryption_algorithm.trim()
+            || self.data_compress_algo != orig.data_compress_algo
+            || self.disable_udp_hole_punching != orig.disable_udp_hole_punching
+            || self.disable_tcp_hole_punching != orig.disable_tcp_hole_punching
+            || self.disable_sym_hole_punching != orig.disable_sym_hole_punching
+            || self.disable_upnp != orig.disable_upnp
+            || self.enable_magic_dns != orig.enable_magic_dns
+            || self.enable_private_mode != orig.enable_private_mode
+            || self.enable_udp_broadcast_relay != orig.enable_udp_broadcast_relay
+            || self.instance_recv_bps_limit != orig.instance_recv_bps_limit
+            || self.enable_socks5 != orig.enable_socks5
+            || self.socks5_port != orig.socks5_port
+            || self.enable_vpn_portal != orig.enable_vpn_portal
+            || self.vpn_portal_listen_port != orig.vpn_portal_listen_port
+            || self.vpn_portal_client_network_addr.trim()
+                != orig.vpn_portal_client_network_addr.trim()
+            || self.vpn_portal_client_network_len != orig.vpn_portal_client_network_len
+    }
+
+    pub fn has_hot_changes(&self, orig: &Self) -> bool {
+        self.hostname != orig.hostname
+            || self.ipv4_addr.trim() != orig.ipv4_addr.trim()
+            || self.ipv4_len != orig.ipv4_len
+            || self.ipv6_addr.trim() != orig.ipv6_addr.trim()
+            || clean_vec(&self.peer_urls) != clean_vec(&orig.peer_urls)
+            || clean_vec(&self.mapped_listeners) != clean_vec(&orig.mapped_listeners)
+            || clean_vec(&self.proxy_cidrs) != clean_vec(&orig.proxy_cidrs)
+            || clean_vec(&self.routes) != clean_vec(&orig.routes)
+            || clean_vec(&self.exit_nodes) != clean_vec(&orig.exit_nodes)
+            || self.port_forwards != orig.port_forwards
+            || clean_vec(&self.tcp_whitelist) != clean_vec(&orig.tcp_whitelist)
+            || clean_vec(&self.udp_whitelist) != clean_vec(&orig.udp_whitelist)
+            || self.disable_relay_data != orig.disable_relay_data
+            || self.ipv6_public_addr_provider != orig.ipv6_public_addr_provider
+            || self.ipv6_public_addr_auto != orig.ipv6_public_addr_auto
+            || self.ipv6_public_addr_prefix.trim() != orig.ipv6_public_addr_prefix.trim()
+    }
+
+    pub fn is_dirty(&self, orig: &Self) -> bool {
+        self.has_hot_changes(orig) || self.has_full_only_changes(orig)
+    }
+}
+
+fn clean_vec(xs: &[String]) -> Vec<String> {
+    xs.iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 pub fn remote_config_load(host: &str, ports: &[u16]) -> Result<RemoteConfigEdit, String> {
@@ -1438,17 +1590,9 @@ pub fn remote_config_load(host: &str, ports: &[u16]) -> Result<RemoteConfigEdit,
         &json!({ "host": host, "port": port, "instance_id": instance_id }),
     )?;
     let cfg = raw.get("config").unwrap_or(&raw);
-    let ipv4_raw = text_field(cfg, "virtual_ipv4");
-    let (ipv4_addr, ipv4_len) = match ipv4_raw.split_once('/') {
-        Some((a, l)) => (a.trim().to_owned(), l.trim().parse::<u8>().unwrap_or(24)),
-        None => (ipv4_raw.trim().to_owned(), 24),
-    };
-    let hostname = {
-        let h = text_field(cfg, "hostname");
-        if h.is_empty() { disc_host } else { h }
-    };
-    let to_str_list = |key: &str| -> Vec<String> {
-        cfg.get(key)
+    let can_overwrite = raw.get("can_overwrite").and_then(Value::as_bool).unwrap_or(false);
+    let to_str_list_from = |obj: &Value, key: &str| -> Vec<String> {
+        obj.get(key)
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
@@ -1457,84 +1601,382 @@ pub fn remote_config_load(host: &str, ports: &[u16]) -> Result<RemoteConfigEdit,
             })
             .unwrap_or_default()
     };
+    let bool_field = |key: &str| -> bool {
+        cfg.get(key).and_then(Value::as_bool).unwrap_or(false)
+    };
+    let i32_field = |key: &str, default: i32| -> i32 {
+        cfg.get(key)
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(default)
+    };
+    let u16_field = |key: &str, default: u16| -> u16 {
+        cfg.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+            .unwrap_or(default)
+    };
+
+    let ipv4_raw = text_field(cfg, "virtual_ipv4");
+    let net_len_field = cfg
+        .get("network_length")
+        .and_then(Value::as_u64)
+        .and_then(|n| u8::try_from(n).ok())
+        .filter(|&n| (1..=32).contains(&n));
+    let (ipv4_addr, ipv4_len) = match ipv4_raw.split_once('/') {
+        Some((a, l)) => (
+            a.trim().to_owned(),
+            l.trim().parse::<u8>().unwrap_or(net_len_field.unwrap_or(24)),
+        ),
+        None => (ipv4_raw.trim().to_owned(), net_len_field.unwrap_or(24)),
+    };
+    let hostname = {
+        let h = text_field(cfg, "hostname");
+        if h.is_empty() { disc_host } else { h }
+    };
+    let port_forwards = cfg
+        .get("port_forwards")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|item| RemotePortForward {
+                    proto: {
+                        let p = text_field(item, "proto");
+                        if p.is_empty() { "tcp".to_owned() } else { p.to_ascii_lowercase() }
+                    },
+                    bind_ip: text_field(item, "bind_ip"),
+                    bind_port: item
+                        .get("bind_port")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u16::try_from(n).ok())
+                        .unwrap_or(0),
+                    dst_ip: text_field(item, "dst_ip"),
+                    dst_port: item
+                        .get("dst_port")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u16::try_from(n).ok())
+                        .unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     Ok(RemoteConfigEdit {
         instance_id,
         port,
+        can_overwrite,
+        network_name: text_field(cfg, "network_name"),
+
         hostname,
         ipv4_addr,
         ipv4_len,
-        proxy_cidrs: to_str_list("proxy_cidrs"),
-        exit_nodes: to_str_list("exit_nodes"),
+        ipv6_addr: String::new(),
+        peer_urls: to_str_list_from(cfg, "peer_urls"),
+        mapped_listeners: to_str_list_from(cfg, "mapped_listeners"),
+        proxy_cidrs: to_str_list_from(cfg, "proxy_cidrs"),
+        routes: to_str_list_from(cfg, "routes"),
+        exit_nodes: to_str_list_from(cfg, "exit_nodes"),
+        port_forwards,
+        tcp_whitelist: to_str_list_from(&raw, "tcp_whitelist"),
+        udp_whitelist: to_str_list_from(&raw, "udp_whitelist"),
+        disable_relay_data: bool_field("disable_relay_data"),
+        ipv6_public_addr_provider: bool_field("ipv6_public_addr_provider"),
+        ipv6_public_addr_auto: bool_field("ipv6_public_addr_auto"),
+        ipv6_public_addr_prefix: text_field(cfg, "ipv6_public_addr_prefix"),
+
+        dhcp: bool_field("dhcp"),
+        listener_urls: to_str_list_from(cfg, "listener_urls"),
+        dev_name: text_field(cfg, "dev_name"),
+        mtu: cfg
+            .get("mtu")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0),
+        latency_first: bool_field("latency_first"),
+        enable_exit_node: bool_field("enable_exit_node"),
+        no_tun: bool_field("no_tun"),
+        use_smoltcp: bool_field("use_smoltcp"),
+        disable_ipv6: bool_field("disable_ipv6"),
+        enable_kcp_proxy: bool_field("enable_kcp_proxy"),
+        disable_kcp_input: bool_field("disable_kcp_input"),
+        enable_quic_proxy: bool_field("enable_quic_proxy"),
+        disable_quic_input: bool_field("disable_quic_input"),
+        disable_p2p: bool_field("disable_p2p"),
+        p2p_only: bool_field("p2p_only"),
+        lazy_p2p: bool_field("lazy_p2p"),
+        need_p2p: bool_field("need_p2p"),
+        bind_device: bool_field("bind_device"),
+        relay_all_peer_rpc: bool_field("relay_all_peer_rpc"),
+        multi_thread: bool_field("multi_thread"),
+        enable_relay_network_whitelist: bool_field("enable_relay_network_whitelist"),
+        relay_network_whitelist: to_str_list_from(cfg, "relay_network_whitelist"),
+        proxy_forward_by_system: bool_field("proxy_forward_by_system"),
+        disable_encryption: bool_field("disable_encryption"),
+        encryption_algorithm: text_field(cfg, "encryption_algorithm"),
+        data_compress_algo: i32_field("data_compress_algo", 1),
+        disable_udp_hole_punching: bool_field("disable_udp_hole_punching"),
+        disable_tcp_hole_punching: bool_field("disable_tcp_hole_punching"),
+        disable_sym_hole_punching: bool_field("disable_sym_hole_punching"),
+        disable_upnp: bool_field("disable_upnp"),
+        enable_magic_dns: bool_field("enable_magic_dns"),
+        enable_private_mode: bool_field("enable_private_mode"),
+        enable_udp_broadcast_relay: bool_field("enable_udp_broadcast_relay"),
+        instance_recv_bps_limit: cfg
+            .get("instance_recv_bps_limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        enable_socks5: bool_field("enable_socks5"),
+        socks5_port: u16_field("socks5_port", 1080),
+        enable_vpn_portal: bool_field("enable_vpn_portal"),
+        vpn_portal_listen_port: u16_field("vpn_portal_listen_port", 22022),
+        vpn_portal_client_network_addr: text_field(cfg, "vpn_portal_client_network_addr"),
+        vpn_portal_client_network_len: cfg
+            .get("vpn_portal_client_network_len")
+            .and_then(Value::as_u64)
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|&n| (1..=32).contains(&n))
+            .unwrap_or(24),
     })
 }
 
-fn parse_ipv4_u32(ip: &str) -> Result<u32, String> {
-    let clean = ip.split('/').next().unwrap_or("").trim();
-    let addr: std::net::Ipv4Addr = clean
-        .parse()
-        .map_err(|_| format!("虚拟 IPv4 格式不正确：{ip}"))?;
-    Ok(u32::from(addr))
+fn port_forwards_to_json(pfs: &[RemotePortForward]) -> Vec<Value> {
+    pfs.iter()
+        .filter(|pf| !pf.bind_ip.trim().is_empty() && !pf.dst_ip.trim().is_empty())
+        .map(|pf| {
+            json!({
+                "proto": if pf.proto.trim().is_empty() { "tcp" } else { pf.proto.trim() },
+                "bind_ip": pf.bind_ip.trim(),
+                "bind_port": pf.bind_port,
+                "dst_ip": pf.dst_ip.trim(),
+                "dst_port": pf.dst_port,
+            })
+        })
+        .collect()
 }
 
 pub fn remote_config_patch(
     host: &str,
     orig: &RemoteConfigEdit,
     edited: &RemoteConfigEdit,
-) -> Result<(), String> {
+) -> Result<RemoteSaveMode, String> {
+    if !edited.is_dirty(orig) {
+        return Ok(RemoteSaveMode::NoChange);
+    }
+
+    if edited.has_full_only_changes(orig) {
+        if !orig.can_overwrite {
+            return Err("远端实例为只读配置，不支持修改需要重建实例的高级参数（仅支持热更新项）".to_owned());
+        }
+        let updates = json!({
+            "hostname": edited.hostname,
+            "dhcp": edited.dhcp,
+            "virtual_ipv4": edited.ipv4_addr.trim(),
+            "network_length": i32::from(edited.ipv4_len),
+            "peer_urls": clean_vec(&edited.peer_urls),
+            "listener_urls": clean_vec(&edited.listener_urls),
+            "proxy_cidrs": clean_vec(&edited.proxy_cidrs),
+            "routes": clean_vec(&edited.routes),
+            "enable_manual_routes": !clean_vec(&edited.routes).is_empty(),
+            "exit_nodes": clean_vec(&edited.exit_nodes),
+            "mapped_listeners": clean_vec(&edited.mapped_listeners),
+            "port_forwards": port_forwards_to_json(&edited.port_forwards),
+            "enable_vpn_portal": edited.enable_vpn_portal,
+            "vpn_portal_listen_port": i32::from(edited.vpn_portal_listen_port),
+            "vpn_portal_client_network_addr": edited.vpn_portal_client_network_addr.trim(),
+            "vpn_portal_client_network_len": i32::from(edited.vpn_portal_client_network_len),
+            "enable_socks5": edited.enable_socks5,
+            "socks5_port": i32::from(edited.socks5_port),
+            "mtu": i32::try_from(edited.mtu).unwrap_or(0),
+            "dev_name": edited.dev_name.trim(),
+            "latency_first": edited.latency_first,
+            "use_smoltcp": edited.use_smoltcp,
+            "disable_ipv6": edited.disable_ipv6,
+            "enable_kcp_proxy": edited.enable_kcp_proxy,
+            "disable_kcp_input": edited.disable_kcp_input,
+            "enable_quic_proxy": edited.enable_quic_proxy,
+            "disable_quic_input": edited.disable_quic_input,
+            "disable_p2p": edited.disable_p2p,
+            "p2p_only": edited.p2p_only,
+            "lazy_p2p": edited.lazy_p2p,
+            "need_p2p": edited.need_p2p,
+            "bind_device": edited.bind_device,
+            "no_tun": edited.no_tun,
+            "enable_exit_node": edited.enable_exit_node,
+            "relay_all_peer_rpc": edited.relay_all_peer_rpc,
+            "multi_thread": edited.multi_thread,
+            "enable_relay_network_whitelist": edited.enable_relay_network_whitelist,
+            "relay_network_whitelist": clean_vec(&edited.relay_network_whitelist),
+            "proxy_forward_by_system": edited.proxy_forward_by_system,
+            "disable_encryption": edited.disable_encryption,
+            "encryption_algorithm": edited.encryption_algorithm.trim(),
+            "data_compress_algo": edited.data_compress_algo,
+            "disable_udp_hole_punching": edited.disable_udp_hole_punching,
+            "disable_tcp_hole_punching": edited.disable_tcp_hole_punching,
+            "disable_sym_hole_punching": edited.disable_sym_hole_punching,
+            "disable_upnp": edited.disable_upnp,
+            "enable_magic_dns": edited.enable_magic_dns,
+            "enable_private_mode": edited.enable_private_mode,
+            "enable_udp_broadcast_relay": edited.enable_udp_broadcast_relay,
+            "disable_relay_data": edited.disable_relay_data,
+            "instance_recv_bps_limit": edited.instance_recv_bps_limit,
+            "ipv6_public_addr_provider": edited.ipv6_public_addr_provider,
+            "ipv6_public_addr_auto": edited.ipv6_public_addr_auto,
+            "ipv6_public_addr_prefix": edited.ipv6_public_addr_prefix.trim(),
+        });
+        pipe_request(
+            "remote_config_update",
+            &json!({
+                "host": host,
+                "port": edited.port,
+                "instance_id": edited.instance_id,
+                "updates": updates,
+            }),
+        )?;
+
+        // If patch-only fields (ipv6 / tcp_whitelist / udp_whitelist) also changed,
+        // apply them via PatchConfig after the instance reloads.
+        let mut extra = serde_json::Map::new();
+        if edited.ipv6_addr.trim() != orig.ipv6_addr.trim() && !edited.ipv6_addr.trim().is_empty() {
+            extra.insert("ipv6".to_owned(), Value::String(edited.ipv6_addr.trim().to_owned()));
+        }
+        if clean_vec(&edited.tcp_whitelist) != clean_vec(&orig.tcp_whitelist) {
+            extra.insert("tcp_whitelist".to_owned(), json!(clean_vec(&edited.tcp_whitelist)));
+        }
+        if clean_vec(&edited.udp_whitelist) != clean_vec(&orig.udp_whitelist) {
+            extra.insert("udp_whitelist".to_owned(), json!(clean_vec(&edited.udp_whitelist)));
+        }
+        if !extra.is_empty() {
+            let _ = pipe_request(
+                "remote_config_patch",
+                &json!({
+                    "host": host,
+                    "port": edited.port,
+                    "instance_id": edited.instance_id,
+                    "patch": Value::Object(extra),
+                }),
+            );
+        }
+        return Ok(RemoteSaveMode::FullReload);
+    }
+
+    // Hot-patch path (zero downtime, works on all remote instances)
     let mut patch = serde_json::Map::new();
     if edited.hostname != orig.hostname {
         patch.insert("hostname".to_owned(), Value::String(edited.hostname.clone()));
     }
-    if edited.ipv4_addr != orig.ipv4_addr || edited.ipv4_len != orig.ipv4_len {
-        let addr_u32 = parse_ipv4_u32(&edited.ipv4_addr)?;
-        patch.insert(
-            "ipv4".to_owned(),
-            json!({
-                "address": { "addr": addr_u32 },
-                "network_length": edited.ipv4_len,
-            }),
-        );
+    if edited.ipv4_addr.trim() != orig.ipv4_addr.trim() || edited.ipv4_len != orig.ipv4_len {
+        let ip = edited.ipv4_addr.trim();
+        if !ip.is_empty() {
+            patch.insert("ipv4".to_owned(), Value::String(format!("{ip}/{}", edited.ipv4_len)));
+        }
     }
-    let clean_vec = |xs: &[String]| -> Vec<String> {
-        xs.iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
+    if edited.ipv6_addr.trim() != orig.ipv6_addr.trim() && !edited.ipv6_addr.trim().is_empty() {
+        patch.insert("ipv6".to_owned(), Value::String(edited.ipv6_addr.trim().to_owned()));
+    }
+
+    let orig_peers = clean_vec(&orig.peer_urls);
+    let new_peers = clean_vec(&edited.peer_urls);
+    if new_peers != orig_peers {
+        let removed: Vec<String> = orig_peers
+            .iter()
+            .filter(|x| !new_peers.contains(x))
+            .cloned()
+            .collect();
+        let added: Vec<String> = new_peers
+            .iter()
+            .filter(|x| !orig_peers.contains(x))
+            .cloned()
+            .collect();
+        if !removed.is_empty() {
+            patch.insert("connectors_remove".to_owned(), json!(removed));
+        }
+        if !added.is_empty() {
+            patch.insert("connectors_add".to_owned(), json!(added));
+        }
+    }
+
     let orig_proxies = clean_vec(&orig.proxy_cidrs);
     let new_proxies = clean_vec(&edited.proxy_cidrs);
     if new_proxies != orig_proxies {
-        let mut ops = vec![json!({ "action": 2 })];
-        for cidr in &new_proxies {
-            let (ip, len) = match cidr.split_once('/') {
-                Some((a, l)) => (a.trim(), l.trim().parse::<u8>().unwrap_or(24)),
-                None => (cidr.as_str(), 24),
-            };
-            let addr_u32 = parse_ipv4_u32(ip)?;
-            ops.push(json!({
-                "action": 0,
-                "cidr": { "address": { "addr": addr_u32 }, "network_length": len },
-            }));
+        let removed: Vec<String> = orig_proxies
+            .iter()
+            .filter(|x| !new_proxies.contains(x))
+            .cloned()
+            .collect();
+        let added: Vec<String> = new_proxies
+            .iter()
+            .filter(|x| !orig_proxies.contains(x))
+            .cloned()
+            .collect();
+        if !removed.is_empty() {
+            patch.insert("proxy_networks_remove".to_owned(), json!(removed));
         }
-        patch.insert("proxy_networks".to_owned(), Value::Array(ops));
+        if !added.is_empty() {
+            patch.insert("proxy_networks_add".to_owned(), json!(added));
+        }
     }
+
+    let orig_routes = clean_vec(&orig.routes);
+    let new_routes = clean_vec(&edited.routes);
+    if new_routes != orig_routes {
+        patch.insert("routes".to_owned(), json!(new_routes));
+    }
+
     let orig_exits = clean_vec(&orig.exit_nodes);
     let new_exits = clean_vec(&edited.exit_nodes);
     if new_exits != orig_exits {
-        let mut ops = vec![json!({ "action": 2 })];
-        for node in &new_exits {
-            let addr_u32 = parse_ipv4_u32(node)?;
-            ops.push(json!({
-                "action": 0,
-                "node": { "addr": { "Ipv4": addr_u32 } },
-            }));
-        }
-        patch.insert("exit_nodes".to_owned(), Value::Array(ops));
+        patch.insert("exit_nodes".to_owned(), json!(new_exits));
     }
+
+    let orig_mapped = clean_vec(&orig.mapped_listeners);
+    let new_mapped = clean_vec(&edited.mapped_listeners);
+    if new_mapped != orig_mapped {
+        patch.insert("mapped_listeners".to_owned(), json!(new_mapped));
+    }
+
+    if edited.port_forwards != orig.port_forwards {
+        patch.insert(
+            "port_forwards".to_owned(),
+            Value::Array(port_forwards_to_json(&edited.port_forwards)),
+        );
+    }
+
+    let orig_tcp_wl = clean_vec(&orig.tcp_whitelist);
+    let new_tcp_wl = clean_vec(&edited.tcp_whitelist);
+    if new_tcp_wl != orig_tcp_wl {
+        patch.insert("tcp_whitelist".to_owned(), json!(new_tcp_wl));
+    }
+
+    let orig_udp_wl = clean_vec(&orig.udp_whitelist);
+    let new_udp_wl = clean_vec(&edited.udp_whitelist);
+    if new_udp_wl != orig_udp_wl {
+        patch.insert("udp_whitelist".to_owned(), json!(new_udp_wl));
+    }
+
+    if edited.disable_relay_data != orig.disable_relay_data {
+        patch.insert("disable_relay_data".to_owned(), Value::Bool(edited.disable_relay_data));
+    }
+    if edited.ipv6_public_addr_provider != orig.ipv6_public_addr_provider {
+        patch.insert(
+            "ipv6_public_addr_provider".to_owned(),
+            Value::Bool(edited.ipv6_public_addr_provider),
+        );
+    }
+    if edited.ipv6_public_addr_auto != orig.ipv6_public_addr_auto {
+        patch.insert(
+            "ipv6_public_addr_auto".to_owned(),
+            Value::Bool(edited.ipv6_public_addr_auto),
+        );
+    }
+    if edited.ipv6_public_addr_prefix.trim() != orig.ipv6_public_addr_prefix.trim() {
+        patch.insert(
+            "ipv6_public_addr_prefix".to_owned(),
+            Value::String(edited.ipv6_public_addr_prefix.trim().to_owned()),
+        );
+    }
+
     if patch.is_empty() {
-        return Ok(());
+        return Ok(RemoteSaveMode::NoChange);
     }
     pipe_request(
         "remote_config_patch",
@@ -1545,5 +1987,5 @@ pub fn remote_config_patch(
             "patch": Value::Object(patch),
         }),
     )?;
-    Ok(())
+    Ok(RemoteSaveMode::HotPatch)
 }
