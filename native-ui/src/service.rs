@@ -54,11 +54,20 @@ pub struct Instance {
     pub remote_manage: bool,
     pub whitelist: Vec<String>,
     pub console_log_level: Option<String>,
+    pub config_server: Option<String>,
+    pub machine_id: Option<String>,
 }
 
 impl Instance {
     pub fn running(&self) -> bool {
         self.observed == "running"
+    }
+
+    pub fn is_web_managed(&self) -> bool {
+        self.config_server
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
     }
 
     pub fn status_label(&self) -> &'static str {
@@ -364,6 +373,12 @@ fn run(ctx: egui::Context, action_rx: Receiver<Action>, event_tx: Sender<Event>)
                         st.last_peers = Some(Instant::now());
                         let (peers, error) = match cli_json(&portal, "peer") {
                             Ok(v) => (parse_peers(&v), None),
+                            Err(e) if inst.is_web_managed() => (
+                                Vec::new(),
+                                Some(format!(
+                                    "已连接 Web 配置服务端，等待控制台下发或启动网络（{e}）"
+                                )),
+                            ),
                             Err(e) => (Vec::new(), Some(e)),
                         };
                         let _ = event_tx.send(Event::Status(StatusUpdate {
@@ -1058,6 +1073,18 @@ pub(crate) fn fetch_instances() -> Result<Vec<Instance>, String> {
                 .get("console_log_level")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            config_server: v
+                .get("config_server")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            machine_id: v
+                .get("machine_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             ..Default::default()
         })
         .collect())
@@ -1070,6 +1097,8 @@ struct InstanceCfg {
     auto_start: bool,
     remote_manage: bool,
     whitelist: Vec<String>,
+    config_server: Option<String>,
+    machine_id: Option<String>,
 }
 
 fn config_store_path() -> PathBuf {
@@ -1110,6 +1139,18 @@ fn load_config_file() -> Vec<InstanceCfg> {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    config_server: v
+                        .get("config_server")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    machine_id: v
+                        .get("machine_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
                 })
                 .collect()
         })
@@ -1139,6 +1180,14 @@ fn merge_configs(instances: &mut [Instance], cache: &mut Option<(SystemTime, Vec
             instance.auto_start = cfg.auto_start;
             instance.remote_manage = cfg.remote_manage;
             instance.whitelist = cfg.whitelist.clone();
+            // Only fall back to instances.json for web-managed fields when
+            // running against an older service that omits them from snapshot.
+            if instance.config_server.is_none() && cfg.config_toml.is_empty() {
+                instance.config_server = cfg.config_server.clone();
+                if instance.machine_id.is_none() {
+                    instance.machine_id = cfg.machine_id.clone();
+                }
+            }
         }
     }
 }

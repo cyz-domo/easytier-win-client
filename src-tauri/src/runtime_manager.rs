@@ -157,6 +157,8 @@ pub struct InstanceSnapshot {
     pub pid: Option<u32>,
     pub last_error: Option<String>,
     pub console_log_level: Option<String>,
+    pub config_server: Option<String>,
+    pub machine_id: Option<String>,
 }
 
 pub struct RuntimeManager {
@@ -190,6 +192,39 @@ pub fn is_valid_instance_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn is_valid_machine_id(id: &str) -> bool {
+    is_valid_instance_id(id)
+}
+
+pub fn is_valid_config_server(url: &str) -> bool {
+    let trimmed = url.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 256
+        && !trimmed.starts_with('-')
+        && trimmed.bytes().all(|b| {
+            b.is_ascii_graphic()
+                && !matches!(
+                    b,
+                    b'"' | b'\'' | b'`' | b'$' | b';' | b'|' | b'&' | b'<' | b'>' | b'\\'
+                )
+        })
+}
+
+pub fn effective_config_server(cfg: &InstanceConfig) -> Option<&str> {
+    cfg.config_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+pub fn effective_machine_id(cfg: &InstanceConfig) -> &str {
+    cfg.machine_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.id)
 }
 
 fn staged_config_path(id: &str) -> Result<std::path::PathBuf, String> {
@@ -261,6 +296,13 @@ impl RuntimeManager {
                 .or_else(|| self.adopted.get(&cfg.id).copied()),
             last_error: error,
             console_log_level: cfg.console_log_level.clone(),
+            config_server: effective_config_server(cfg).map(str::to_owned),
+            machine_id: cfg
+                .machine_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
         }
     }
     pub fn logs(&self, id: &str) -> String {
@@ -295,12 +337,26 @@ impl RuntimeManager {
         if !self.core_path.exists() {
             return Err("core_not_found".into());
         }
-        let path = staged_config_path(&cfg.id)?;
-        fs::write(&path, &cfg.config_toml).map_err(|e| e.to_string())?;
         let mut command = Command::new(&self.core_path);
+        if let Some(server) = effective_config_server(cfg) {
+            if !is_valid_config_server(server) {
+                return Err("invalid_config_server".into());
+            }
+            let mid = effective_machine_id(cfg);
+            if !is_valid_machine_id(mid) {
+                return Err("invalid_machine_id".into());
+            }
+            command
+                .arg("--config-server")
+                .arg(server)
+                .arg("--machine-id")
+                .arg(mid);
+        } else {
+            let path = staged_config_path(&cfg.id)?;
+            fs::write(&path, &cfg.config_toml).map_err(|e| e.to_string())?;
+            command.arg("--config-file").arg(path);
+        }
         command
-            .arg("--config-file")
-            .arg(path)
             .args(crate::portal_args::build_rpc_portal_args(
                 cfg.remote_manage_enabled,
                 cfg.rpc_port,
@@ -354,9 +410,12 @@ impl RuntimeManager {
         }
         // Clean up any orphaned Wintun PnP adapter left behind by a forceful
         // termination so restarting with the same dev_name does not fail with
-        // "Failed to create adapter".
-        let dev_name = extract_dev_name(cfg);
-        crate::kernel_updater::cleanup_stale_wintun_adapters(Some(&[dev_name]));
+        // "Failed to create adapter". For web-managed instances the adapter
+        // names are controlled by the config server, so skip local guessing.
+        if effective_config_server(cfg).is_none() {
+            let dev_name = extract_dev_name(cfg);
+            crate::kernel_updater::cleanup_stale_wintun_adapters(Some(&[dev_name]));
+        }
         // The staged config is rewritten on every start; dropping it here
         // keeps the temp dir from accumulating one file per stopped instance.
         if let Ok(path) = staged_config_path(&cfg.id) {

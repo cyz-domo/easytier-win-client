@@ -56,6 +56,8 @@ pub struct BackupInstance {
     pub remote_manage: bool,
     pub whitelist: Vec<String>,
     pub console_log_level: Option<String>,
+    #[serde(default)]
+    pub config_server: Option<String>,
 }
 
 impl From<&service::Instance> for BackupInstance {
@@ -65,12 +67,17 @@ impl From<&service::Instance> for BackupInstance {
             // another PC never causes duplicate node IDs or hostname collisions.
             id: String::new(),
             name: inst.name.clone(),
-            config_toml: strip_device_identity(&inst.config_toml),
+            config_toml: if inst.is_web_managed() {
+                String::new()
+            } else {
+                strip_device_identity(&inst.config_toml)
+            },
             rpc_port: inst.rpc_port,
             auto_start: inst.auto_start,
             remote_manage: inst.remote_manage,
             whitelist: inst.whitelist.clone(),
             console_log_level: inst.console_log_level.clone(),
+            config_server: inst.config_server.clone(),
         }
     }
 }

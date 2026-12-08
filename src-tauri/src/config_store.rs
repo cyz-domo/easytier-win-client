@@ -10,6 +10,7 @@ pub struct InstanceConfig {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub config_toml: String,
     pub rpc_port: u16,
     #[serde(default)]
@@ -32,6 +33,16 @@ pub struct InstanceConfig {
     /// easytier 2.6.4, so it must be passed when spawning the core process.
     #[serde(default)]
     pub console_log_level: Option<String>,
+    /// Optional EasyTier web config server address (e.g.
+    /// `udp://127.0.0.1:22020/admin` or username shorthand). When non-empty,
+    /// the core is launched with `--config-server` and `--machine-id` instead
+    /// of `--config-file`.
+    #[serde(default)]
+    pub config_server: Option<String>,
+    /// Persistent `--machine-id` used when `config_server` is configured.
+    /// Defaults to `id` when omitted or blank.
+    #[serde(default)]
+    pub machine_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

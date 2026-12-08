@@ -273,9 +273,7 @@ mod windows_service {
             // running, so it is restored even without auto_start; a clean
             // boot only starts auto_start instances.
             use config_store::DesiredState;
-            let orphans = find_orphan_cores(
-                &configs.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
-            );
+            let orphans = find_orphan_cores(&configs);
             let running_ids: Vec<&str> = configs
                 .iter()
                 .filter(|c| c.desired_state == DesiredState::Running)
@@ -417,31 +415,19 @@ mod windows_service {
         }
     }
 
-    /// Find orphaned easytier-core.exe processes still running with a managed
-    /// instance's staged config (`%TEMP%\easytier-{id}.toml`). Returns
-    /// (instance id, pid) pairs. Orphans prove the network was running when
-    /// the service died.
-    fn find_orphan_cores(instance_ids: &[String]) -> Vec<(String, u32)> {
-        let safe_ids: Vec<&String> = instance_ids
-            .iter()
-            .filter(|id| runtime_manager::is_valid_instance_id(id))
-            .collect();
-        if safe_ids.is_empty() {
+    /// Find orphaned easytier-core.exe processes still running for any managed
+    /// instance — either local staged config (`easytier-{id}.toml`) or
+    /// config-server mode (`--machine-id <mid>`). Returns (instance id, pid)
+    /// pairs. Orphans prove the network was running when the service died.
+    fn find_orphan_cores(configs: &[config_store::InstanceConfig]) -> Vec<(String, u32)> {
+        if configs.is_empty() {
             return Vec::new();
         }
-        let pattern = safe_ids
-            .iter()
-            .map(|id| format!("easytier-{id}\\.toml"))
-            .collect::<Vec<_>>()
-            .join("|");
-        let script = format!(
-            "$p = Get-CimInstance Win32_Process -Filter \"Name='easytier-core.exe'\" | \
-             Where-Object {{ $_.CommandLine -match '{pattern}' }}; \
-             $p | ForEach-Object {{ if ($_.CommandLine -match 'easytier-([^\\']+?)\\.toml') {{ \"$($Matches[1]) $($_.ProcessId)\" }} }}"
-        );
+        const SCRIPT: &str = "Get-CimInstance Win32_Process -Filter \"Name='easytier-core.exe'\" | \
+             ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }";
         let mut command = std::process::Command::new("powershell.exe");
         command
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", SCRIPT])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
         #[cfg(windows)]
@@ -452,17 +438,52 @@ mod windows_service {
             .unwrap_or_default();
         let mut found: Vec<(String, u32)> = Vec::new();
         for line in output.lines() {
-            let mut parts = line.trim().split_whitespace();
-            let (Some(id), Some(pid)) = (parts.next(), parts.next()) else {
+            let trimmed = line.trim();
+            let Some((pid_str, cmdline)) = trimmed.split_once(char::is_whitespace) else {
                 continue;
             };
-            if let Ok(pid) = pid.parse::<u32>() {
-                if instance_ids.iter().any(|k| k == id) && !found.iter().any(|f| &f.0 == id) {
-                    found.push((id.to_string(), pid));
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            let cmdline = cmdline.trim();
+            for cfg in configs {
+                if !runtime_manager::is_valid_instance_id(&cfg.id)
+                    || found.iter().any(|f| f.0 == cfg.id)
+                {
+                    continue;
+                }
+                let matched = if runtime_manager::effective_config_server(cfg).is_some() {
+                    let mid = runtime_manager::effective_machine_id(cfg);
+                    runtime_manager::is_valid_machine_id(mid) && cmdline_has_machine_id(cmdline, mid)
+                } else {
+                    cmdline.contains(&format!("easytier-{}.toml", cfg.id))
+                };
+                if matched {
+                    found.push((cfg.id.clone(), pid));
+                    break;
                 }
             }
         }
         found
+    }
+
+    fn cmdline_has_machine_id(cmdline: &str, mid: &str) -> bool {
+        let mut iter = cmdline.split_whitespace();
+        while let Some(tok) = iter.next() {
+            let clean = tok.trim_matches('"');
+            if clean == "--machine-id" {
+                if let Some(val) = iter.next() {
+                    if val.trim_matches('"') == mid {
+                        return true;
+                    }
+                }
+            } else if let Some(val) = clean.strip_prefix("--machine-id=") {
+                if val.trim_matches('"') == mid {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     const WATCHDOG_TICK: std::time::Duration = std::time::Duration::from_secs(10);
@@ -576,7 +597,7 @@ mod windows_service {
                 // find_orphan_cores spawns PowerShell (3-10 s) and must never
                 // hold the lock, otherwise every IPC dispatch blocks waiting
                 // for it and the service appears dead to the GUI.
-                if let Some((_, pid)) = find_orphan_cores(std::slice::from_ref(&cfg.id))
+                if let Some((_, pid)) = find_orphan_cores(std::slice::from_ref(&cfg))
                     .into_iter()
                     .next()
                 {
@@ -775,12 +796,51 @@ mod windows_service {
                         }
                     }
                 }
-                let c: config_store::InstanceConfig = serde_json::from_value(payload)
+                let mut c: config_store::InstanceConfig = serde_json::from_value(payload)
                     .map_err(|e| ("invalid_request", e.to_string()))?;
                 if !runtime_manager::is_valid_instance_id(&c.id) {
                     return Err(("invalid_request", "invalid instance id".into()));
                 }
+                c.config_server = c
+                    .config_server
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                c.machine_id = c
+                    .machine_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if let Some(server) = c.config_server.as_deref() {
+                    if !runtime_manager::is_valid_config_server(server) {
+                        return Err(("invalid_request", "invalid config_server".into()));
+                    }
+                    let mid = runtime_manager::effective_machine_id(&c);
+                    if !runtime_manager::is_valid_machine_id(mid) {
+                        return Err(("invalid_request", "invalid machine_id".into()));
+                    }
+                } else if let Some(mid) = c.machine_id.as_deref() {
+                    if !runtime_manager::is_valid_machine_id(mid) {
+                        return Err(("invalid_request", "invalid machine_id".into()));
+                    }
+                }
                 let mut s = state.lock().unwrap();
+                if c.config_server.is_some() {
+                    let mid = runtime_manager::effective_machine_id(&c);
+                    let dup = s.instances.iter().any(|x| {
+                        x.id != c.id
+                            && runtime_manager::effective_config_server(x).is_some()
+                            && runtime_manager::effective_machine_id(x) == mid
+                    });
+                    if dup {
+                        return Err((
+                            "invalid_request",
+                            "duplicate machine_id across web-managed instances".into(),
+                        ));
+                    }
+                }
                 if let Some(old) = s.instances.iter_mut().find(|x| x.id == c.id) {
                     *old = c.clone();
                 } else {

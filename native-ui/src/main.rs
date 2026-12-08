@@ -778,11 +778,42 @@ fn looks_like_error(text: &str) -> bool {
     lower.contains("error") || lower.contains("fail") || lower.contains("panic") || text.contains("TunnelError")
 }
 
+fn is_valid_machine_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn validate_config_server(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Web 配置服务端地址不能为空（例如 udp://host:22020/admin 或用户名）".to_owned());
+    }
+    if trimmed.len() > 256 || trimmed.starts_with('-') {
+        return Err("Web 配置服务端地址格式无效".to_owned());
+    }
+    let ok = trimmed.bytes().all(|b| {
+        b.is_ascii_graphic()
+            && !matches!(
+                b,
+                b'"' | b'\'' | b'`' | b'$' | b';' | b'|' | b'&' | b'<' | b'>' | b'\\'
+            )
+    });
+    if !ok {
+        return Err("Web 配置服务端地址包含非法字符或空格".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
 struct NewDialog {
     name: String,
     secret: String,
     method: u8,
     dhcp: bool,
+    web_managed: bool,
+    config_server: String,
 }
 
 struct PublicPicker {
@@ -831,6 +862,9 @@ struct App {
     remote_manage: bool,
     whitelist_text: String,
     console_level: String,
+    web_managed: bool,
+    config_server_text: String,
+    machine_id_text: String,
     new_dialog: Option<NewDialog>,
     public_picker: Option<PublicPicker>,
     remote_dialog: Option<RemoteDialog>,
@@ -987,6 +1021,9 @@ impl App {
             remote_manage: false,
             whitelist_text: String::new(),
             console_level: String::new(),
+            web_managed: false,
+            config_server_text: String::new(),
+            machine_id_text: String::new(),
             new_dialog: None,
             public_picker: None,
             remote_dialog: None,
@@ -1120,6 +1157,9 @@ impl App {
         self.remote_manage = false;
         self.whitelist_text.clear();
         self.console_level.clear();
+        self.web_managed = false;
+        self.config_server_text.clear();
+        self.machine_id_text.clear();
         self.config_error = None;
         self.toml_editor.clear();
         self.toml_error = None;
@@ -1137,26 +1177,47 @@ impl App {
         let Some(inst) = self.active_instance().cloned() else {
             return;
         };
-        if inst.config_toml.is_empty() || inst.config_toml == self.config_source {
+        let web_mode = inst.is_web_managed();
+        let source_key = if web_mode {
+            format!(
+                "web:{}|{}",
+                inst.config_server.as_deref().unwrap_or(""),
+                inst.machine_id.as_deref().unwrap_or("")
+            )
+        } else {
+            inst.config_toml.clone()
+        };
+        if (!web_mode && inst.config_toml.is_empty()) || source_key == self.config_source {
             return;
         }
-        self.toml_extra = config::extras_from_toml(&inst.config_toml)
-            .unwrap_or_else(|_| empty_toml_extra());
-        self.toml_editor = inst.config_toml.clone();
-        self.toml_error = None;
-        match config::decode_toml(&inst.config_toml) {
-            Ok(mut cfg) => {
-                cfg.instance_id = inst.id.clone();
-                self.config = cfg;
-                self.config_error = None;
-            }
-            Err(e) => {
-                self.toml_error = Some(e.clone());
-                self.config_error = Some(e);
-                self.config = config::NetworkConfig {
-                    instance_id: inst.id.clone(),
-                    ..Default::default()
-                };
+        if web_mode {
+            self.toml_extra = empty_toml_extra();
+            self.toml_editor.clear();
+            self.toml_error = None;
+            self.config_error = None;
+            self.config = config::NetworkConfig {
+                instance_id: inst.id.clone(),
+                ..Default::default()
+            };
+        } else {
+            self.toml_extra = config::extras_from_toml(&inst.config_toml)
+                .unwrap_or_else(|_| empty_toml_extra());
+            self.toml_editor = inst.config_toml.clone();
+            self.toml_error = None;
+            match config::decode_toml(&inst.config_toml) {
+                Ok(mut cfg) => {
+                    cfg.instance_id = inst.id.clone();
+                    self.config = cfg;
+                    self.config_error = None;
+                }
+                Err(e) => {
+                    self.toml_error = Some(e.clone());
+                    self.config_error = Some(e);
+                    self.config = config::NetworkConfig {
+                        instance_id: inst.id.clone(),
+                        ..Default::default()
+                    };
+                }
             }
         }
         self.instance_name = inst.name.clone();
@@ -1165,7 +1226,10 @@ impl App {
         self.remote_manage = inst.remote_manage;
         self.whitelist_text = inst.whitelist.join(", ");
         self.console_level = inst.console_log_level.clone().unwrap_or_default();
-        self.config_source = inst.config_toml.clone();
+        self.web_managed = web_mode;
+        self.config_server_text = inst.config_server.clone().unwrap_or_default();
+        self.machine_id_text = inst.machine_id.clone().unwrap_or_default();
+        self.config_source = source_key;
     }
 
     fn update_traffic(&mut self) {
@@ -1269,13 +1333,37 @@ impl App {
     }
 
     fn validate_all(&self) -> Result<(), String> {
-        if let Some(err) = &self.toml_error {
-            return Err(format!("TOML 源码有误：{err}"));
+        if self.web_managed {
+            validate_config_server(&self.config_server_text)?;
+            let mid = self.machine_id_text.trim();
+            if !mid.is_empty() && !is_valid_machine_id(mid) {
+                return Err("设备标识（Machine ID）仅支持字母、数字、- 和 _，且不超过 64 字符".to_owned());
+            }
+            if let Some(active_id) = self.active.as_deref() {
+                let effective_mid = if mid.is_empty() { active_id } else { mid };
+                let dup = self.instances.iter().any(|i| {
+                    i.id != active_id
+                        && i.is_web_managed()
+                        && i.machine_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&i.id)
+                            == effective_mid
+                });
+                if dup {
+                    return Err("设备标识（Machine ID）与其他 Web 托管实例重复，请更换唯一标识".to_owned());
+                }
+            }
+        } else {
+            if let Some(err) = &self.toml_error {
+                return Err(format!("TOML 源码有误：{err}"));
+            }
+            if let Some(err) = &self.config_error {
+                return Err(format!("TOML 解析失败：{err}"));
+            }
+            config::validate(&self.config)?;
         }
-        if let Some(err) = &self.config_error {
-            return Err(format!("TOML 解析失败：{err}"));
-        }
-        config::validate(&self.config)?;
         if self.rpc_port().is_none() {
             return Err("RPC 端口必须在 1-65535 之间".to_owned());
         }
@@ -1310,6 +1398,24 @@ impl App {
         toml_text: String,
         desired: &str,
     ) -> serde_json::Value {
+        let config_server = if self.web_managed {
+            let s = self.config_server_text.trim();
+            if s.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(s.to_owned())
+            }
+        } else {
+            serde_json::Value::Null
+        };
+        let machine_id = {
+            let m = self.machine_id_text.trim();
+            if self.web_managed && !m.is_empty() {
+                serde_json::Value::String(m.to_owned())
+            } else {
+                serde_json::Value::Null
+            }
+        };
         json!({
             "instance_id": inst.id,
             "name": self.effective_name(),
@@ -1324,11 +1430,16 @@ impl App {
             } else {
                 serde_json::Value::String(self.console_level.clone())
             },
+            "config_server": config_server,
+            "machine_id": machine_id,
         })
     }
 
     fn serialize_config(&self, inst: &service::Instance) -> Result<String, String> {
-        if self.config_dirty || self.config_source.is_empty() {
+        if self.web_managed {
+            return Ok(String::new());
+        }
+        if self.config_dirty || self.config_source.is_empty() || self.config_source.starts_with("web:") {
             let mut cfg = self.config.clone();
             cfg.instance_id = inst.id.clone();
             Ok(config::encode_with_extras(&cfg, &self.toml_extra, true))
@@ -1339,7 +1450,27 @@ impl App {
 
     fn mark_saved(&mut self, toml_text: &str) {
         self.config_dirty = false;
-        self.config_source = toml_text.to_owned();
+        let server_opt = if self.web_managed {
+            let s = self.config_server_text.trim();
+            (!s.is_empty()).then(|| s.to_owned())
+        } else {
+            None
+        };
+        let mid_opt = if self.web_managed {
+            let m = self.machine_id_text.trim();
+            (!m.is_empty()).then(|| m.to_owned())
+        } else {
+            None
+        };
+        self.config_source = if self.web_managed {
+            format!(
+                "web:{}|{}",
+                server_opt.as_deref().unwrap_or(""),
+                mid_opt.as_deref().unwrap_or("")
+            )
+        } else {
+            toml_text.to_owned()
+        };
         self.toml_editor = toml_text.to_owned();
         self.toml_error = None;
         let Some(id) = self.active.clone() else {
@@ -1363,6 +1494,8 @@ impl App {
             inst.remote_manage = self.remote_manage;
             inst.whitelist = whitelist;
             inst.console_log_level = level;
+            inst.config_server = server_opt;
+            inst.machine_id = mid_opt;
         }
     }
 
@@ -1561,6 +1694,8 @@ impl App {
             secret: String::new(),
             method: 2,
             dhcp: true,
+            web_managed: false,
+            config_server: String::new(),
         });
     }
 
@@ -1611,26 +1746,46 @@ impl App {
             return;
         };
         let id = uuid::Uuid::new_v4().to_string();
-        let mut cfg = config::NetworkConfig::default();
-        cfg.instance_id = id.clone();
-        cfg.network_name = name.clone();
-        cfg.network_secret = dlg.secret;
-        cfg.networking_method = dlg.method;
-        cfg.dhcp = dlg.dhcp;
-        cfg.listener_urls = if self.instances.is_empty() {
-            vec![
-                "tcp://0.0.0.0:11010".to_owned(),
-                "udp://0.0.0.0:11010".to_owned(),
-                "wg://0.0.0.0:11011".to_owned(),
-            ]
+        let (toml_text, config_server, machine_id) = if dlg.web_managed {
+            let server = match validate_config_server(&dlg.config_server) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.toast(ctx, e, false);
+                    self.new_dialog = Some(dlg);
+                    return;
+                }
+            };
+            (
+                String::new(),
+                serde_json::Value::String(server),
+                serde_json::Value::String(id.clone()),
+            )
         } else {
-            vec![
-                "tcp://0.0.0.0:0".to_owned(),
-                "udp://0.0.0.0:0".to_owned(),
-                "wg://0.0.0.0:0".to_owned(),
-            ]
+            let mut cfg = config::NetworkConfig::default();
+            cfg.instance_id = id.clone();
+            cfg.network_name = name.clone();
+            cfg.network_secret = dlg.secret;
+            cfg.networking_method = dlg.method;
+            cfg.dhcp = dlg.dhcp;
+            cfg.listener_urls = if self.instances.is_empty() {
+                vec![
+                    "tcp://0.0.0.0:11010".to_owned(),
+                    "udp://0.0.0.0:11010".to_owned(),
+                    "wg://0.0.0.0:11011".to_owned(),
+                ]
+            } else {
+                vec![
+                    "tcp://0.0.0.0:0".to_owned(),
+                    "udp://0.0.0.0:0".to_owned(),
+                    "wg://0.0.0.0:0".to_owned(),
+                ]
+            };
+            (
+                config::encode_toml(&cfg, true),
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+            )
         };
-        let toml_text = config::encode_toml(&cfg, true);
         let payload = json!({
             "instance_id": id.clone(),
             "name": name,
@@ -1641,6 +1796,8 @@ impl App {
             "remote_manage_enabled": false,
             "rpc_whitelist_cidrs": [],
             "console_log_level": serde_json::Value::Null,
+            "config_server": config_server,
+            "machine_id": machine_id,
         });
         self.busy = Some("新建中…");
         self.pending_active = Some(id);
@@ -1656,22 +1813,37 @@ impl App {
             self.toast(ctx, "没有可用的 RPC 端口（15888-16887）", false);
             return;
         };
-        let mut cfg = match config::decode_toml(&inst.config_toml) {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                self.toast(ctx, format!("克隆失败：{e}"), false);
-                return;
-            }
-        };
         let id = uuid::Uuid::new_v4().to_string();
-        cfg.instance_id = id.clone();
-        cfg.listener_urls = vec![
-            "tcp://0.0.0.0:0".to_owned(),
-            "udp://0.0.0.0:0".to_owned(),
-            "wg://0.0.0.0:0".to_owned(),
-        ];
         let name = format!("{} 副本", inst.name);
-        let toml_text = config::encode_toml(&cfg, true);
+        let (toml_text, config_server, machine_id) = if inst.is_web_managed() {
+            (
+                String::new(),
+                inst.config_server
+                    .clone()
+                    .map(serde_json::Value::String)
+                    .unwrap_or(serde_json::Value::Null),
+                serde_json::Value::String(id.clone()),
+            )
+        } else {
+            let mut cfg = match config::decode_toml(&inst.config_toml) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    self.toast(ctx, format!("克隆失败：{e}"), false);
+                    return;
+                }
+            };
+            cfg.instance_id = id.clone();
+            cfg.listener_urls = vec![
+                "tcp://0.0.0.0:0".to_owned(),
+                "udp://0.0.0.0:0".to_owned(),
+                "wg://0.0.0.0:0".to_owned(),
+            ];
+            (
+                config::encode_toml(&cfg, true),
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+            )
+        };
         let payload = json!({
             "instance_id": id.clone(),
             "name": name,
@@ -1682,6 +1854,8 @@ impl App {
             "remote_manage_enabled": false,
             "rpc_whitelist_cidrs": [],
             "console_log_level": serde_json::Value::Null,
+            "config_server": config_server,
+            "machine_id": machine_id,
         });
         self.busy = Some("克隆中…");
         self.pending_active = Some(id);
@@ -1819,16 +1993,48 @@ impl App {
                         modal_header(
                             ui,
                             "新建网络实例",
-                            "写入本地配置 · 创建后不会自动启动",
+                            if dlg.web_managed {
+                                "连接 EasyTier Web 控制台下发配置 · 创建后不会自动启动"
+                            } else {
+                                "写入本地配置 · 创建后不会自动启动"
+                            },
                             &mut cancel,
                         );
+                        glass_section(ui, "配置来源", |ui| {
+                            let mode_idx = if dlg.web_managed { 1 } else { 0 };
+                            if let Some(picked) = kit::segmented(
+                                ui,
+                                "new-dlg-source-mode",
+                                &["本地配置", "Web 服务端托管"],
+                                mode_idx,
+                            ) {
+                                dlg.web_managed = picked == 1;
+                            }
+                        });
                         glass_section(ui, "基本信息", |ui| {
                             field_label(ui, "实例名称");
                             text_input(ui, &mut dlg.name, "例如：home-net", false);
                             ui.add_space(8.0);
-                            field_label(ui, "网络密钥（可留空）");
-                            text_input(ui, &mut dlg.secret, "用于验证节点归属", true);
+                            if dlg.web_managed {
+                                field_label(ui, "Web 配置服务端地址");
+                                text_input(
+                                    ui,
+                                    &mut dlg.config_server,
+                                    "例如：udp://127.0.0.1:22020/admin 或用户名",
+                                    false,
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("启动后将通过 --config-server 连接 Web 控制台，由服务端下发组网配置。")
+                                        .size(FONT_XS)
+                                        .color(DIM()),
+                                );
+                            } else {
+                                field_label(ui, "网络密钥（可留空）");
+                                text_input(ui, &mut dlg.secret, "用于验证节点归属", true);
+                            }
                         });
+                        if !dlg.web_managed {
                         glass_section(ui, "组网方式", |ui| {
                             ui.horizontal(|ui| {
                                 let half = (ui.available_width() - 24.0) / 2.0;
@@ -1907,6 +2113,7 @@ impl App {
                                 .color(DIM()),
                             );
                         });
+                        }
                         ui.horizontal(|ui| {
                             if kit::button(
                                 ui,
@@ -3660,14 +3867,23 @@ impl App {
                 .iter()
                 .find(|i| i.name == item.name || (!item.id.is_empty() && i.id == item.id))
                 .cloned();
+            let is_web = item
+                .config_server
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
             if let Some(ex) = existing {
                 kept_ids.insert(ex.id.clone());
-                let local_host = backup::extract_hostname(&ex.config_toml);
-                let restored_toml = backup::apply_local_identity(
-                    &item.config_toml,
-                    &ex.id,
-                    local_host.as_deref(),
-                );
+                let restored_toml = if is_web {
+                    String::new()
+                } else {
+                    let local_host = backup::extract_hostname(&ex.config_toml);
+                    backup::apply_local_identity(
+                        &item.config_toml,
+                        &ex.id,
+                        local_host.as_deref(),
+                    )
+                };
                 let sync_payload = json!({
                     "instance_id": ex.id,
                     "name": item.name,
@@ -3678,6 +3894,8 @@ impl App {
                     "remote_manage_enabled": item.remote_manage,
                     "rpc_whitelist_cidrs": item.whitelist,
                     "console_log_level": item.console_log_level,
+                    "config_server": item.config_server,
+                    "machine_id": ex.machine_id,
                 });
                 let _ = self.actions.send(service::Action::Sync {
                     payload: sync_payload,
@@ -3690,7 +3908,11 @@ impl App {
                 let id = uuid::Uuid::new_v4().to_string();
                 kept_ids.insert(id.clone());
                 let rpc_port = alloc_port(item.rpc_port);
-                let restored_toml = backup::apply_local_identity(&item.config_toml, &id, None);
+                let restored_toml = if is_web {
+                    String::new()
+                } else {
+                    backup::apply_local_identity(&item.config_toml, &id, None)
+                };
                 let create_payload = json!({
                     "instance_id": id,
                     "name": item.name,
@@ -3701,6 +3923,8 @@ impl App {
                     "remote_manage_enabled": item.remote_manage,
                     "rpc_whitelist_cidrs": item.whitelist,
                     "console_log_level": item.console_log_level,
+                    "config_server": item.config_server,
+                    "machine_id": if is_web { Some(id.clone()) } else { None },
                 });
                 let _ = self.actions.send(service::Action::Create { payload: create_payload });
                 created += 1;
@@ -5817,7 +6041,7 @@ impl App {
             self.empty_state(ui, &p, "未选择网络", "选择左侧网络后编辑配置", None);
             return;
         };
-        if inst.config_toml.is_empty() {
+        if !inst.is_web_managed() && inst.config_toml.is_empty() {
             let p = ui.painter().clone();
             self.empty_state(
                 ui,
@@ -5837,6 +6061,10 @@ impl App {
         let mut remote = self.remote_manage;
         let mut whitelist = self.whitelist_text.clone();
         let mut level = self.console_level.clone();
+        let mut web_managed = self.web_managed;
+        let mut config_server_text = self.config_server_text.clone();
+        let mut machine_id_text = self.machine_id_text.clone();
+        let mut copy_machine_id = false;
         let mut show_advanced = self.show_advanced;
         let mut secret_visible = self.secret_visible;
         let mut changed = false;
@@ -5898,25 +6126,27 @@ impl App {
                         save_clicked = true;
                     }
                     ui.add_space(6.0);
-                    if kit::button(
-                        ui,
-                        kit::Btn::new(i18n::t("复制", "Copy"))
-                            .width(52.0)
-                            .tip(i18n::t("复制当前配置 TOML 到剪贴板", "Copy TOML config to clipboard")),
-                    )
-                    .clicked()
-                    {
-                        copy_clicked = true;
-                    }
-                    if kit::button(
-                        ui,
-                        kit::Btn::new(i18n::t("导入", "Import"))
-                            .width(56.0)
-                            .tip(i18n::t("读取剪贴板中的 TOML 并填入表单", "Import TOML from clipboard")),
-                    )
-                    .clicked()
-                    {
-                        clipboard_clicked = true;
+                    if !web_managed {
+                        if kit::button(
+                            ui,
+                            kit::Btn::new(i18n::t("复制", "Copy"))
+                                .width(52.0)
+                                .tip(i18n::t("复制当前配置 TOML 到剪贴板", "Copy TOML config to clipboard")),
+                        )
+                        .clicked()
+                        {
+                            copy_clicked = true;
+                        }
+                        if kit::button(
+                            ui,
+                            kit::Btn::new(i18n::t("导入", "Import"))
+                                .width(56.0)
+                                .tip(i18n::t("读取剪贴板中的 TOML 并填入表单", "Import TOML from clipboard")),
+                        )
+                        .clicked()
+                        {
+                            clipboard_clicked = true;
+                        }
                     }
                     if kit::button(
                         ui,
@@ -5955,7 +6185,60 @@ impl App {
             });
 
             section_title(ui, i18n::t("基本信息", "Basic Settings"));
+            ui.horizontal(|ui| {
+                form_label(ui, i18n::t("配置来源", "Config Source"));
+                let mode_idx = if web_managed { 1 } else { 0 };
+                if let Some(picked) = kit::segmented(
+                    ui,
+                    "config-source-mode",
+                    &[
+                        i18n::t("本地配置", "Local TOML"),
+                        i18n::t("Web 服务端托管", "Web Config Server"),
+                    ],
+                    mode_idx,
+                ) {
+                    web_managed = picked == 1;
+                    changed = true;
+                }
+            });
             changed |= text_row(ui, i18n::t("实例名称", "Instance Name"), &mut instance_name, i18n::t("用于区分多个网络实例", "Display name for this network"));
+            if web_managed {
+                changed |= text_row(
+                    ui,
+                    i18n::t("Web 服务端", "Config Server"),
+                    &mut config_server_text,
+                    i18n::t("例如 udp://127.0.0.1:22020/admin 或用户名", "e.g. udp://127.0.0.1:22020/admin or username"),
+                );
+                ui.horizontal(|ui| {
+                    form_label(ui, i18n::t("设备标识", "Machine ID"));
+                    let w = (ui.available_width() - 62.0).max(120.0);
+                    changed |= ui
+                        .add_sized(
+                            [w, FORM_ROW_H],
+                            egui::TextEdit::singleline(&mut machine_id_text).hint_text(&inst.id),
+                        )
+                        .changed();
+                    if kit::button(
+                        ui,
+                        kit::Btn::new(i18n::t("复制", "Copy")).width(56.0),
+                    )
+                    .clicked()
+                    {
+                        copy_machine_id = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(FORM_LABEL_W);
+                    ui.label(
+                        RichText::new(i18n::t(
+                            "由 EasyTier Web 控制台动态下发网络名称、虚拟 IP、节点与路由；留空设备标识时默认使用实例 ID。",
+                            "Networks, IPs, peers, and routes are pushed by the EasyTier Web console; blank Machine ID defaults to Instance ID.",
+                        ))
+                        .size(FONT_XS)
+                        .color(DIM()),
+                    );
+                });
+            } else {
             changed |= text_row(ui, i18n::t("网络名称", "Network Name"), &mut cfg.network_name, i18n::t("同一网络名称 + 密钥才能互联", "Peers must share the same network name & secret"));
 
             ui.horizontal(|ui| {
@@ -6091,6 +6374,7 @@ impl App {
                     }
                 });
             });
+            }
 
             section_title(ui, i18n::t("实例与运行", "Runtime & Service"));
             ui.horizontal(|ui| {
@@ -6207,6 +6491,7 @@ impl App {
             });
         });
 
+        if !web_managed {
         ui.add_space(10.0);
         ui.vertical_centered(|ui| {
             if ui
@@ -6789,6 +7074,7 @@ impl App {
                 });
             });
         }
+        }
 
         ui.add_space(20.0);
 
@@ -6799,18 +7085,30 @@ impl App {
         self.remote_manage = remote;
         self.whitelist_text = whitelist;
         self.console_level = level;
+        self.web_managed = web_managed;
+        self.config_server_text = config_server_text;
+        self.machine_id_text = machine_id_text;
         self.show_advanced = show_advanced;
         self.secret_visible = secret_visible;
         self.toml_open = toml_open;
         self.toml_extra = toml_extra;
         if toml_edited {
             self.toml_editor = toml_draft;
-        } else if changed {
+        } else if changed && !web_managed {
             self.toml_editor = config::encode_with_extras(&self.config, &self.toml_extra, true);
         }
         self.toml_error = toml_error;
         if changed {
             self.config_dirty = true;
+        }
+        if copy_machine_id {
+            let mid = if self.machine_id_text.trim().is_empty() {
+                inst.id.clone()
+            } else {
+                self.machine_id_text.trim().to_owned()
+            };
+            ctx.copy_text(mid.clone());
+            self.toast(&ctx, format!("已复制设备标识：{mid}"), true);
         }
         if copy_vip {
             self.copy_ip(&ctx);
