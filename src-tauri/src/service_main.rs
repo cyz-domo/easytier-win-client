@@ -843,6 +843,12 @@ mod windows_service {
                     }
                 }
                 if let Some(old) = s.instances.iter_mut().find(|x| x.id == c.id) {
+                    // Wipe cached web-pushed configs when switching servers or
+                    // leaving web-managed mode so stale TOMLs from the old
+                    // server are not loaded on the next start.
+                    if old.config_server != c.config_server {
+                        runtime_manager::remove_web_cache_dir(&c.id);
+                    }
                     *old = c.clone();
                 } else {
                     s.instances.push(c.clone());
@@ -862,10 +868,12 @@ mod windows_service {
                     }
                     s.instances.remove(pos);
                     // Drop the retained log/error buffers (up to MAX_LOG_BYTES
-                    // each) so deleted instances stop costing memory.
+                    // each) and any cached web-server configs so deleted
+                    // instances leave no residual state.
                     let mut r = runtime.lock().unwrap();
                     r.logs.remove(id);
                     r.errors.remove(id);
+                    runtime_manager::remove_web_cache_dir(id);
                     Ok(serde_json::json!({"removed": true}))
                 } else {
                     Err(("instance_not_found", "instance not found".into()))

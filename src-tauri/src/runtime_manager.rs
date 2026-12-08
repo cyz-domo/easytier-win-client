@@ -234,6 +234,23 @@ fn staged_config_path(id: &str) -> Result<std::path::PathBuf, String> {
     Ok(std::env::temp_dir().join(format!("easytier-{id}.toml")))
 }
 
+/// Persistent per-instance cache directory passed via `--config-dir` when
+/// running in `--config-server` mode so EasyTier caches server-pushed configs
+/// locally and can still bring up the network if the config server is offline
+/// on restart.
+pub fn web_cache_dir(id: &str) -> Result<std::path::PathBuf, String> {
+    if !is_valid_instance_id(id) {
+        return Err("invalid_instance_id".into());
+    }
+    Ok(crate::config_store::data_dir().join("web-cache").join(id))
+}
+
+pub fn remove_web_cache_dir(id: &str) {
+    if let Ok(dir) = web_cache_dir(id) {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 pub const START_MARKER: &str = "--- [easytier-service] starting instance ---\n";
 
 /// Extract a concise, user-facing failure reason from the current launch's
@@ -423,11 +440,15 @@ impl RuntimeManager {
             if !is_valid_machine_id(mid) {
                 return Err("invalid_machine_id".into());
             }
+            let cache_dir = web_cache_dir(&cfg.id)?;
+            fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
             command
                 .arg("--config-server")
                 .arg(server)
                 .arg("--machine-id")
-                .arg(mid);
+                .arg(mid)
+                .arg("--config-dir")
+                .arg(cache_dir);
         } else {
             let path = staged_config_path(&cfg.id)?;
             fs::write(&path, &cfg.config_toml).map_err(|e| e.to_string())?;
