@@ -1,6 +1,6 @@
 [package]
 name = "easytier-native-ui"
-version = "0.5.5"
+version = "0.5.6"
 edition = "2021"
 rust-version = "1.95"
 description = "Native egui UI spike for the EasyTier Windows client"
