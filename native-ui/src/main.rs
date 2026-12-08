@@ -2369,6 +2369,7 @@ impl App {
                 let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                 let mut later = false;
                 let mut skip = false;
+                let mut bg_download = false;
                 let mut primary = false;
                 let ready = self.update_phase == UpdatePhase::Ready;
                 let downloading = self.update_phase == UpdatePhase::Downloading;
@@ -2381,7 +2382,7 @@ impl App {
                     .order(egui::Order::Foreground)
                     .frame(glass_window_frame())
                     .show(ctx, |ui| {
-                        ui.set_width(460.0);
+                        ui.set_width(500.0);
                         modal_header(
                             ui,
                             "发现客户端新版本",
@@ -2455,6 +2456,57 @@ impl App {
                                 .color(MUTED()),
                             );
                         }
+                        if !ready && !downloading {
+                            glass_section(ui, i18n::t("下载通道（支持断点续传）", "Download Channel (Resumable)"), |ui| {
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt("app-update-proxy-combo")
+                                        .selected_text(self.proxy_label())
+                                        .width(240.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut self.kernel_proxy,
+                                                "direct".to_owned(),
+                                                i18n::t("直连 GitHub", "Direct (GitHub)"),
+                                            );
+                                            let proxies = self.proxies.clone();
+                                            for proxy in proxies {
+                                                let value = format!("local:{}", proxy.addr);
+                                                let label = format!("{} · {}", proxy.display_label(), proxy.addr);
+                                                ui.selectable_value(&mut self.kernel_proxy, value, label);
+                                            }
+                                            ui.selectable_value(
+                                                &mut self.kernel_proxy,
+                                                "mirror".to_owned(),
+                                                i18n::t("自定义加速前缀", "Custom Mirror"),
+                                            );
+                                        });
+                                    if kit::button(
+                                        ui,
+                                        kit::Btn::new(i18n::t("检测本地代理", "Detect Proxy")).height(26.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        let _ = self.actions.send(service::Action::DetectProxies);
+                                    }
+                                });
+                                if self.kernel_proxy == "mirror" {
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(i18n::t("加速前缀", "Mirror URL"))
+                                                .size(FONT_SM)
+                                                .color(MUTED()),
+                                        );
+                                        let width = (ui.available_width() - 4.0).max(160.0);
+                                        ui.add_sized(
+                                            [width, 26.0],
+                                            egui::TextEdit::singleline(&mut self.custom_proxy)
+                                                .hint_text("https://ghfast.top"),
+                                        );
+                                    });
+                                }
+                            });
+                        }
                         if let Some(err) = &self.update_error {
                             ui.add_space(4.0);
                             ui.label(RichText::new(truncate(err, 96)).size(FONT_SM).color(WARN()));
@@ -2469,15 +2521,21 @@ impl App {
                         }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if kit::button(ui, kit::Btn::new("稍后").width(72.0).height(30.0))
+                            let later_lbl = if downloading {
+                                i18n::t("后台下载", "Background")
+                            } else {
+                                i18n::t("稍后", "Later")
+                            };
+                            if kit::button(ui, kit::Btn::new(later_lbl).width(78.0).height(30.0))
                                 .clicked()
                             {
                                 later = true;
                             }
                             if !ready
+                                && !downloading
                                 && kit::button(
                                     ui,
-                                    kit::Btn::new("跳过此版本")
+                                    kit::Btn::new(i18n::t("跳过此版本", "Skip"))
                                         .kind(kit::BtnKind::Ghost)
                                         .height(30.0),
                                 )
@@ -2489,23 +2547,35 @@ impl App {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let label = if ready {
-                                        "重启并完成更新"
+                                        i18n::t("重启并完成更新", "Restart & Update")
                                     } else if downloading {
-                                        "下载中…"
+                                        i18n::t("下载中…", "Downloading…")
                                     } else {
-                                        "立即更新"
+                                        i18n::t("立即更新", "Update Now")
                                     };
                                     if kit::button(
                                         ui,
                                         kit::Btn::new(label)
                                             .kind(kit::BtnKind::Primary)
-                                            .width(132.0)
+                                            .width(126.0)
                                             .height(30.0)
                                             .enabled(!downloading),
                                     )
                                     .clicked()
                                     {
                                         primary = true;
+                                    }
+                                    if !ready
+                                        && !downloading
+                                        && kit::button(
+                                            ui,
+                                            kit::Btn::new(i18n::t("后台更新", "Update in Background"))
+                                                .width(92.0)
+                                                .height(30.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        bg_download = true;
                                     }
                                 },
                             );
@@ -2515,6 +2585,10 @@ impl App {
                     self.skip_update(ctx);
                 } else if later || close {
                     self.update_dialog = false;
+                } else if bg_download {
+                    self.start_update_download(ctx);
+                    self.update_dialog = false;
+                    self.toast(ctx, "已转入后台下载更新，完成后将自动提示", true);
                 } else if primary {
                     if ready {
                         self.apply_update(ctx);
@@ -3732,12 +3806,16 @@ impl App {
     }
 
     fn start_update_download(&mut self, ctx: &egui::Context) {
-        let Some(offer) = self.update_offer.clone() else {
+        let Some(mut offer) = self.update_offer.clone() else {
             return;
         };
         if self.update_phase != UpdatePhase::Idle {
             return;
         }
+        // Always honor the user's latest proxy/mirror selection at download time.
+        let latest_proxy = updater::resolve_proxy(&self.effective_proxy());
+        offer.proxy = latest_proxy;
+        self.update_offer = Some(offer.clone());
         self.update_phase = UpdatePhase::Downloading;
         self.update_progress = (0, offer.size);
         self.update_error = None;

@@ -187,7 +187,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 
 /// Direct GitHub is unreachable on most mainland networks, so a direct check
 /// first looks for a local proxy instead of failing silently.
-fn resolve_proxy(proxy: &str) -> String {
+pub fn resolve_proxy(proxy: &str) -> String {
     let proxy = proxy.trim();
     if !proxy.is_empty() && proxy != "direct" {
         return proxy.to_owned();

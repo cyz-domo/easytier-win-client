@@ -129,12 +129,12 @@ fn build_client(proxy: &str, timeout: Duration) -> Result<Client, String> {
     builder.build().map_err(|e| e.to_string())
 }
 
-/// Download client uses connect + per-read timeouts instead of a short total
-/// request timeout, so slow links won't abort mid-archive after 30 seconds.
+/// Download client uses a 20s connect timeout and a generous 10-minute transfer
+/// timeout so slow links won't abort mid-archive after 30 seconds.
 fn build_download_client(proxy: &str) -> Result<Client, String> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(20))
-        .read_timeout(Duration::from_secs(60));
+        .timeout(Duration::from_secs(600));
     if let Some(addr) = local_proxy_addr(proxy) {
         let url = if addr.contains("://") {
             addr
@@ -859,7 +859,7 @@ where
         }
 
         let resp_res = req.send();
-        let mut response = match resp_res {
+        let response = match resp_res {
             Ok(r) => r,
             Err(e) => {
                 if attempt < MAX_ATTEMPTS {
