@@ -84,6 +84,7 @@ jobs:
       - name: Build native UI
         env:
           EASYTIER_APP_VERSION: ${{ inputs.app_version }}
+          EASYTIER_APP_BUILD: ${{ github.run_number }}
         run: cargo build --release --target ${{ matrix.target }} --manifest-path native-ui/Cargo.toml
 
       - name: Assemble portable package
@@ -145,11 +146,12 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ inputs.app_version }}"
+          build="${{ github.run_number }}"
           tag="${{ inputs.release_tag }}"
           base="https://github.com/${{ github.repository }}/releases/download/${tag}"
           manifest="artifacts/latest-native.json"
           {
-            printf '{\n  "version": "%s",\n  "tag": "%s",\n  "notes": "",\n  "assets": {\n' "$version" "$tag"
+            printf '{\n  "version": "%s",\n  "build": %s,\n  "tag": "%s",\n  "notes": "",\n  "assets": {\n' "$version" "$build" "$tag"
             first=1
             for arch in x64 arm64; do
               f="artifacts/easytier-native-ui-package-${arch}/easytier-native-ui-${arch}.exe"

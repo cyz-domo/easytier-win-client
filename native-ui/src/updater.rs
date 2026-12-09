@@ -31,6 +31,8 @@ pub struct ServiceAsset {
 #[derive(Clone, Debug)]
 pub struct Offer {
     pub version: String,
+    /// Monotonically increasing CI build number (`github.run_number`).
+    pub build: u64,
     pub tag: String,
     pub notes: String,
     pub url: String,
@@ -43,6 +45,24 @@ pub struct Offer {
     pub proxy: String,
 }
 
+impl Offer {
+    pub fn display_version(&self) -> String {
+        if self.build > 0 && version_tuple(&self.version) == version_tuple(current_version()) {
+            format!("v{} (build #{})", self.version, self.build)
+        } else {
+            format!("v{}", self.version)
+        }
+    }
+
+    pub fn skip_key(&self) -> String {
+        if self.build > 0 {
+            format!("{}#{}", self.version, self.build)
+        } else {
+            self.version.clone()
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StagedUpdate {
     pub ui_exe: PathBuf,
@@ -51,6 +71,12 @@ pub struct StagedUpdate {
 
 pub fn current_version() -> &'static str {
     crate::VERSION.trim_start_matches('v')
+}
+
+pub fn current_build() -> u64 {
+    option_env!("EASYTIER_APP_BUILD")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
 }
 
 fn format_api_error(err: ureq::Error) -> String {
@@ -98,12 +124,13 @@ pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
     })?;
     let tag = text(&manifest, "tag");
     let manifest_version = text(&manifest, "version");
+    let build = manifest.get("build").and_then(Value::as_u64).unwrap_or(0);
     let version = if !manifest_version.is_empty() {
         manifest_version
     } else {
         tag.trim_start_matches("native-v").to_owned()
     };
-    if version.is_empty() || !is_newer(&version, current_version()) {
+    if version.is_empty() || !should_update(&version, build, current_version(), current_build()) {
         return Ok(None);
     }
 
@@ -155,8 +182,21 @@ pub fn check(proxy: &str) -> Result<Option<Offer>, String> {
             None
         });
 
+    // For same-version higher-build rebuilds, skip if both local UI and service
+    // binaries already match the remote SHA-256 digests.
+    if version_tuple(&version) == version_tuple(current_version()) && service.is_none() {
+        if let Ok(cur_exe) = std::env::current_exe() {
+            if let Ok(local_ui_sha) = sha256_file(&cur_exe) {
+                if local_ui_sha == sha256 {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
     Ok(Some(Offer {
         version,
+        build,
         tag: if tag.is_empty() {
             format!("native-v{}", current_version())
         } else {
@@ -641,6 +681,23 @@ fn is_newer(candidate: &str, current: &str) -> bool {
     version_tuple(candidate) > version_tuple(current)
 }
 
+/// Industry-standard monotonic update gate:
+/// 1. Higher semantic version always updates.
+/// 2. Same semantic version updates only when the remote CI build number is
+///    strictly greater than the local binary's embedded build number.
+/// Never downgrades and never loops on hash mismatches.
+fn should_update(remote_ver: &str, remote_build: u64, local_ver: &str, local_build: u64) -> bool {
+    let r = version_tuple(remote_ver);
+    let l = version_tuple(local_ver);
+    if r > l {
+        return true;
+    }
+    if r == l && remote_build > 0 && remote_build > local_build {
+        return true;
+    }
+    false
+}
+
 fn version_tuple(version: &str) -> [u64; 3] {
     let mut out = [0u64; 3];
     let version = version.trim().trim_start_matches('v');
@@ -664,5 +721,16 @@ mod tests {
         assert!(!is_newer("0.3.0", "0.3.0"));
         assert!(!is_newer("0.2.9", "0.3.0"));
         assert!(is_newer("v0.4", "0.3.9"));
+    }
+
+    #[test]
+    fn monotonic_build_gate_handles_same_version_rebuilds() {
+        assert!(should_update("0.5.8", 10, "0.5.7", 99));
+        assert!(should_update("0.5.7", 43, "0.5.7", 42));
+        assert!(should_update("0.5.7", 43, "0.5.7", 0));
+        assert!(!should_update("0.5.7", 42, "0.5.7", 42));
+        assert!(!should_update("0.5.7", 41, "0.5.7", 42));
+        assert!(!should_update("0.5.7", 0, "0.5.7", 0));
+        assert!(!should_update("0.5.6", 999, "0.5.7", 1));
     }
 }

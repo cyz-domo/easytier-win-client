@@ -2404,8 +2404,13 @@ impl App {
                             ui,
                             "发现客户端新版本",
                             &format!(
-                                "当前 {VERSION} · 最新 v{} · 仅替换客户端程序",
-                                offer.version
+                                "当前 {VERSION} · 最新 {} · {}",
+                                offer.display_version(),
+                                if offer.service.is_some() {
+                                    "含后台服务"
+                                } else {
+                                    "仅替换客户端程序"
+                                }
                             ),
                             &mut close,
                         );
@@ -3897,11 +3902,11 @@ impl App {
     }
 
     fn skip_update(&mut self, ctx: &egui::Context) {
-        let Some(version) = self.update_offer.as_ref().map(|o| o.version.clone()) else {
+        let Some(key) = self.update_offer.as_ref().map(|o| o.skip_key()) else {
             return;
         };
-        settings::write_skip_version(&version);
-        self.update_skipped = Some(version);
+        settings::write_skip_version(&key);
+        self.update_skipped = Some(key);
         self.update_dialog = false;
         self.toast(ctx, "已跳过该版本，手动检查仍会提示", true);
     }
@@ -4406,11 +4411,13 @@ impl App {
                     match result {
                         Ok(Some(offer)) => {
                             self.update_error = None;
-                            let skipped = self.update_skipped.as_deref() == Some(offer.version.as_str());
+                            let key = offer.skip_key();
+                            let skipped = self.update_skipped.as_deref() == Some(key.as_str())
+                                || self.update_skipped.as_deref() == Some(offer.version.as_str());
                             let changed = self
                                 .update_offer
                                 .as_ref()
-                                .map(|old| old.version != offer.version)
+                                .map(|old| old.skip_key() != key)
                                 .unwrap_or(true);
                             self.update_offer = Some(offer);
                             // Auto checks stay quiet for a skipped version and
