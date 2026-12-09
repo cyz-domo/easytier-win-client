@@ -35,8 +35,9 @@ use easytier::proto::{
             ShowNodeInfoRequest,
         },
         manage::{
-            ListNetworkInstanceMetaRequest, NetworkConfig, PortForwardConfig,
-            RunNetworkInstanceRequest, WebClientService, WebClientServiceClientFactory,
+            ListNetworkInstanceMetaRequest, ListNetworkInstanceRequest, NetworkConfig,
+            PortForwardConfig, RunNetworkInstanceRequest, WebClientService,
+            WebClientServiceClientFactory,
         },
     },
     common::{
@@ -207,9 +208,10 @@ fn is_allowed_service_method(service: &str, method: &str) -> bool {
             matches!(method, "list_peer" | "list_route" | "show_node_info")
         }
         "api.instance.AclManageRpcService" => matches!(method, "get_whitelist"),
-        "api.manage.WebClientService" => {
-            matches!(method, "list_network_instance_meta" | "run_network_instance")
-        }
+        "api.manage.WebClientService" => matches!(
+            method,
+            "list_network_instance" | "list_network_instance_meta" | "run_network_instance"
+        ),
         _ => false,
     }
 }
@@ -567,99 +569,157 @@ pub struct RemoteInstanceInfo {
     pub port: u16,
 }
 
-/// Discover the remote instance UUID by matching a peer's virtual IP in its
-/// peer/route listing (same data source as macOS `peer_route_pairs`).
-pub async fn discover_remote_instance(host: &str, port: u16, virtual_ip: &str) -> Result<RemoteInstanceInfo, String> {
+#[derive(Debug)]
+enum PortProbeOutcome {
+    Exact(RemoteInstanceInfo),
+    SingleFallback(RemoteInstanceInfo),
+    Mismatch(String),
+}
+
+/// Inspect ONLY the instances actually hosted inside the `easytier-core`
+/// process listening on `host:port`. Never pulls remote peers' `inst_id` from
+/// `list_route` (which belong to other nodes and cause `Instance not found` on
+/// `get_config`).
+async fn probe_local_instances_on_port(
+    host: &str,
+    port: u16,
+    target_ip: &str,
+) -> Result<PortProbeOutcome, String> {
     let endpoint = endpoint_for(host, port).map_err(|e| e.to_string())?;
-    let ip = virtual_ip
+    let ip = target_ip
         .split('/')
         .next()
-        .unwrap_or(virtual_ip)
+        .unwrap_or(target_ip)
         .trim()
         .to_string();
 
     let result = call_with_endpoint(&endpoint, &format!("rpc-{host}-{port}"), "discover", |client| {
         let ip = ip.clone();
         Box::pin(async move {
-            // Check the remote's own identity first: when the target IP is the
-            // remote node itself, it never appears in its own peer list.
             let node_stub = client
                 .scoped_client::<PeerManageRpcClientFactory<BaseController>>("".to_string())
                 .await
                 .map_err(|e| format!("connect failed: {e:#}"))?;
-            let node_info = node_stub
-                .show_node_info(rpc_controller(), ShowNodeInfoRequest { instance: None })
+
+            // First try listing all instances hosted in this core process (handles
+            // single-process multi-instance setups cleanly).
+            let mut hosted_ids: Vec<uuid::Uuid> = Vec::new();
+            if let Ok(web_stub) = client
+                .scoped_client::<WebClientServiceClientFactory<BaseController>>("".to_string())
                 .await
-                .map_err(|e| format!("show_node_info failed: {e:#}"))?
-                .node_info
-                .ok_or_else(|| "node info unavailable".to_string())?;
-            let node_ip = node_info.ipv4_addr.split('/').next().unwrap_or_default().to_string();
-            if node_ip == ip {
+            {
+                if let Ok(resp) = web_stub
+                    .list_network_instance(rpc_controller(), ListNetworkInstanceRequest {})
+                    .await
+                {
+                    hosted_ids = resp.inst_ids.into_iter().map(Into::into).collect();
+                }
+            }
+
+            let mut found_nodes: Vec<(String, String, String)> = Vec::new();
+            if !hosted_ids.is_empty() {
+                for id in hosted_ids {
+                    let ident = InstanceIdentifier {
+                        selector: Some(
+                            easytier::proto::api::instance::instance_identifier::Selector::Id(
+                                PbUuid::from(id),
+                            ),
+                        ),
+                    };
+                    if let Ok(resp) = node_stub
+                        .show_node_info(rpc_controller(), ShowNodeInfoRequest { instance: Some(ident) })
+                        .await
+                    {
+                        if let Some(info) = resp.node_info {
+                            let node_ip = info
+                                .ipv4_addr
+                                .split('/')
+                                .next()
+                                .unwrap_or_default()
+                                .trim()
+                                .to_string();
+                            let inst_id = if info.inst_id.is_empty() {
+                                id.to_string()
+                            } else {
+                                info.inst_id.clone()
+                            };
+                            found_nodes.push((inst_id, info.hostname.clone(), node_ip));
+                        }
+                    }
+                }
+            } else {
+                // Fallback for older cores where WebClientService::list_network_instance
+                // is unavailable: query the default single instance directly.
+                let node_info = node_stub
+                    .show_node_info(rpc_controller(), ShowNodeInfoRequest { instance: None })
+                    .await
+                    .map_err(|e| explain_timeout("show_node_info", &e))?
+                    .node_info
+                    .ok_or_else(|| "node info unavailable".to_string())?;
+                let node_ip = node_info
+                    .ipv4_addr
+                    .split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
                 if node_info.inst_id.is_empty() {
                     return Err("该节点未上报实例 ID（可能版本过旧或未开启配置管理）".to_string());
                 }
-                return Ok(RemoteInstanceInfo {
-                    instance_id: node_info.inst_id.clone(),
-                    hostname: node_info.hostname.clone(),
-                    virtual_ip: ip,
+                found_nodes.push((node_info.inst_id.clone(), node_info.hostname.clone(), node_ip));
+            }
+
+            // 1. Exact virtual IP match among instances hosted on this port.
+            if let Some((inst_id, hostname, node_ip)) =
+                found_nodes.iter().find(|(_, _, nip)| nip == &ip)
+            {
+                return Ok(PortProbeOutcome::Exact(RemoteInstanceInfo {
+                    instance_id: inst_id.clone(),
+                    hostname: hostname.clone(),
+                    virtual_ip: node_ip.clone(),
                     port,
-                });
+                }));
             }
 
-            let peers = tokio::time::timeout(CALL_TIMEOUT, async {
-                client
-                    .scoped_client::<PeerManageRpcClientFactory<BaseController>>("".to_string())
-                    .await
-                    .map_err(|e| format!("connect failed: {e:#}"))?
-                    .list_peer(rpc_controller(), ListPeerRequest { instance: None })
-                    .await
-                    .map_err(|e| explain_timeout("list_peer", &e))
-            })
-            .await
-            .map_err(|_| "discover timed out".to_string())??;
-
-            let routes = tokio::time::timeout(CALL_TIMEOUT, async {
-                client
-                    .scoped_client::<PeerManageRpcClientFactory<BaseController>>("".to_string())
-                    .await
-                    .map_err(|e| format!("connect failed: {e:#}"))?
-                    .list_route(rpc_controller(), ListRouteRequest { instance: None })
-                    .await
-                    .map_err(|e| format!("list_route failed: {e:#}"))
-            })
-            .await
-            .map_err(|_| "discover timed out".to_string())??;
-
-            let peers = peers.peer_infos;
-            let routes = routes.routes;
-            let pairs = easytier::proto::api::instance::list_peer_route_pair(peers, routes);            for p in pairs {
-                let Some(route) = p.route else { continue };
-                let route_ip = route
-                    .ipv4_addr
-                    .as_ref()
-                    .and_then(|i| i.address.as_ref())
-                    .map(|a| std::net::Ipv4Addr::from(a.addr).to_string())
-                    .unwrap_or_default();
-                if route_ip == ip {
-                    let hostname = route.hostname.clone();
-                    let inst = route.inst_id.clone();
-                    if inst.is_empty() {
-                        return Err("该节点未上报实例 ID（可能版本过旧或未开启配置管理）".to_string());
-                    }
-                    return Ok(RemoteInstanceInfo { instance_id: inst, hostname, virtual_ip: ip, port });
-                }
+            // 2. If only one instance is hosted on this port, keep it as a fallback
+            //    (useful when connecting via a physical LAN IP like 192.168.x.x).
+            if found_nodes.len() == 1 {
+                let (inst_id, hostname, node_ip) = &found_nodes[0];
+                return Ok(PortProbeOutcome::SingleFallback(RemoteInstanceInfo {
+                    instance_id: inst_id.clone(),
+                    hostname: hostname.clone(),
+                    virtual_ip: node_ip.clone(),
+                    port,
+                }));
             }
-            Err(format!("未在远端成员列表中找到虚拟 IP {ip} 的实例"))
+
+            let ips: Vec<&str> = found_nodes.iter().map(|(_, _, nip)| nip.as_str()).collect();
+            Ok(PortProbeOutcome::Mismatch(format!(
+                "该端口托管的实例 IP 为 [{}]，与目标 {ip} 不匹配",
+                ips.join(", ")
+            )))
         })
     })
     .await;
 
     match result {
-        Ok(info) => Ok(info),
-        Err(RpcError::Unavailable(m)) | Err(RpcError::Validate(m)) | Err(RpcError::Busy(m)) | Err(RpcError::Timeout(m)) | Err(RpcError::Denied(m)) => {
+        Ok(outcome) => Ok(outcome),
+        Err(RpcError::Unavailable(m))
+        | Err(RpcError::Validate(m))
+        | Err(RpcError::Busy(m))
+        | Err(RpcError::Timeout(m))
+        | Err(RpcError::Denied(m)) => {
             set_connect_cooldown(&endpoint, m.clone());
             Err(m)
         }
+    }
+}
+
+/// Discover the remote instance UUID hosted on `host:port` matching `virtual_ip`.
+pub async fn discover_remote_instance(host: &str, port: u16, virtual_ip: &str) -> Result<RemoteInstanceInfo, String> {
+    match probe_local_instances_on_port(host, port, virtual_ip).await? {
+        PortProbeOutcome::Exact(info) | PortProbeOutcome::SingleFallback(info) => Ok(info),
+        PortProbeOutcome::Mismatch(reason) => Err(reason),
     }
 }
 
@@ -759,15 +819,30 @@ pub async fn auto_discover_remote_instance(
         ));
     }
 
-    // Phase 2: validate each open port via EasyTier RPC and match `virtual_ip`.
+    // Phase 2: validate each open port via EasyTier RPC.
+    // Prefer an exact `virtual_ip` match across all open ports; only fall back
+    // to a single-instance port (e.g. when connecting via physical LAN IP) if
+    // no port had an exact virtual IP match.
+    let mut fallback: Option<RemoteInstanceInfo> = None;
     let mut last_err = String::new();
     for (_, port) in &open_ports {
-        match discover_remote_instance(host, *port, virtual_ip).await {
-            Ok(info) => return Ok(info),
+        match probe_local_instances_on_port(host, *port, virtual_ip).await {
+            Ok(PortProbeOutcome::Exact(info)) => return Ok(info),
+            Ok(PortProbeOutcome::SingleFallback(info)) => {
+                if fallback.is_none() {
+                    fallback = Some(info);
+                }
+            }
+            Ok(PortProbeOutcome::Mismatch(reason)) => {
+                last_err = format!("端口 {port}: {reason}");
+            }
             Err(e) => {
                 last_err = format!("端口 {port}: {e}");
             }
         }
+    }
+    if let Some(info) = fallback {
+        return Ok(info);
     }
 
     let ports_str = open_ports

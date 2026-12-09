@@ -1898,13 +1898,15 @@ impl App {
                 ports.push(cached);
             }
         }
+        // Standard remote EasyTier RPC port 15888 should be preferred before
+        // guessing our own local multi-instance port (e.g. 15892).
+        if !ports.contains(&15888) {
+            ports.push(15888);
+        }
         if let Some(inst) = self.active_instance() {
             if inst.rpc_port > 0 && !ports.contains(&inst.rpc_port) {
                 ports.push(inst.rpc_port);
             }
-        }
-        if !ports.contains(&15888) {
-            ports.push(15888);
         }
         for inst in &self.instances {
             if inst.rpc_port > 0 && !ports.contains(&inst.rpc_port) {
