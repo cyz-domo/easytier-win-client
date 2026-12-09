@@ -109,11 +109,11 @@ easytier-core.exe
 
 | 工作流 | 触发方式 | 产出 |
 | :--- | :--- | :--- |
-| [**Native UI**](https://github.com/cyz-domo/easytier-win-client/actions/workflows/native-ui.yml) | 手动 `Run workflow` | 仅编译 UI 单文件 `easytier-native-ui.exe`（x64），用于快速验证新代码；配合已安装的服务即可直接运行 |
-| [**Native UI Package**](https://github.com/cyz-domo/easytier-win-client/actions/workflows/native-ui-package.yml) | 手动 `Run workflow` | UI + 服务端 + 内核 → NSIS 安装包与便携包（x64 / arm64）；填写 `release_tag` 时自动创建 GitHub Release |
+| [**Native UI + Service (Fast)**](https://github.com/cyz-domo/easytier-win-client/actions/workflows/native-ui.yml) | 手动 `Run workflow` | **快速构建/热更发版（推荐）**：并行编译 UI 与 `easytier-service`，跳过内核下载与 NSIS 压缩；可选架构（`x64`/`arm64`/`both`）、可选是否包含服务端、填 `release_tag` 自动生成 `latest-native.json` 并发布 Release 供应用内直接升级 |
+| [**Native UI Package (Full Installer)**](https://github.com/cyz-domo/easytier-win-client/actions/workflows/native-ui-package.yml) | 手动 `Run workflow` | 完整发布包：UI + 服务端 + 内核 → NSIS 安装包与便携包（可选 `both`/`x64`/`arm64`）；填 `release_tag` 时自动发布 GitHub Release |
 | [**Check**](https://github.com/cyz-domo/easytier-win-client/actions/workflows/check.yml) | `main` 推送 / PR | `src-tauri` 与服务端检查、`native-ui` 的 `cargo check`、旧前端编解码测试 |
 
-日常迭代优先用 **Native UI**：它只构建 UI，产物搭配本机已安装的服务即可直接测试。
+日常迭代与线上热更新优先用 **Native UI + Service (Fast)**（跳过内核与 NSIS 打包且 UI/Service 并行编译，耗时显著缩短）；需要首次安装的 `.exe` 安装程序时再用 **Native UI Package (Full Installer)**。
 
 ### 本地构建
 

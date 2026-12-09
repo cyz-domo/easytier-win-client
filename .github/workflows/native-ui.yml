@@ -1,31 +1,229 @@
-name: Native UI
+name: Native UI + Service (Fast)
 
 on:
   workflow_dispatch:
+    inputs:
+      app_version:
+        description: App version (X.Y.Z); leave empty to read from native-ui/Cargo.toml
+        default: ''
+        required: false
+        type: string
+      arch:
+        description: Target architecture(s) to build
+        default: x64
+        required: true
+        type: choice
+        options:
+          - x64
+          - arm64
+          - both
+      include_service:
+        description: Also build easytier-service.exe (uncheck for UI-only changes)
+        default: true
+        required: true
+        type: boolean
+      release_tag:
+        description: Optional GitHub Release tag (e.g. native-v0.5.6); leave empty for artifacts only
+        default: ''
+        required: false
+        type: string
 
 jobs:
-  build:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            native-ui/Cargo.toml
+          sparse-checkout-cone-mode: false
+
+      - id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${{ inputs.app_version }}"
+          if [ -z "$ver" ]; then
+            ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' native-ui/Cargo.toml | head -n 1)
+          fi
+          if [ -z "$ver" ]; then
+            echo "Could not determine app_version" >&2
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          case "${{ inputs.arch }}" in
+            x64)
+              echo 'matrix={"include":[{"arch":"x64","target":"x86_64-pc-windows-msvc"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            arm64)
+              echo 'matrix={"include":[{"arch":"arm64","target":"aarch64-pc-windows-msvc"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            both)
+              echo 'matrix={"include":[{"arch":"x64","target":"x86_64-pc-windows-msvc"},{"arch":"arm64","target":"aarch64-pc-windows-msvc"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+  build-ui:
+    needs: prepare
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native-ui
-          key: native-ui-spike
+          key: fast-ui-${{ matrix.target }}
 
-      - name: Check
-        run: cargo check --manifest-path native-ui/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
+      - name: Build native UI
+        env:
+          EASYTIER_APP_VERSION: ${{ needs.prepare.outputs.version }}
+          EASYTIER_APP_BUILD: ${{ github.run_number }}
+        run: cargo build --release --manifest-path native-ui/Cargo.toml --target ${{ matrix.target }}
 
-      - name: Build
-        run: cargo build --release --manifest-path native-ui/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Stage UI binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-ui | Out-Null
+          Copy-Item "native-ui/target/${{ matrix.target }}/release/easytier-native-ui.exe" "dist-ui/easytier-native-ui-${{ matrix.arch }}.exe" -Force
 
       - uses: actions/upload-artifact@v4
         with:
-          name: easytier-native-ui-spike
-          path: native-ui/target/x86_64-pc-windows-msvc/release/easytier-native-ui.exe
+          name: easytier-native-ui-fast-${{ matrix.arch }}
+          path: dist-ui/*
           if-no-files-found: error
+
+  build-service:
+    needs: prepare
+    if: inputs.include_service
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: fast-service-${{ matrix.target }}
+
+      - name: Cache protoc
+        uses: actions/cache@v4
+        id: protoc-cache
+        with:
+          path: C:\tools\protoc
+          key: protoc-v25
+
+      - name: Install protoc
+        if: steps.protoc-cache.outputs.cache-hit != 'true'
+        run: choco install protoc -y
+
+      - name: Add cached protoc to PATH
+        if: steps.protoc-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          if (Test-Path 'C:\tools\protoc\bin') {
+            "C:\tools\protoc\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Stage easytier third_party link libs
+        shell: pwsh
+        run: |
+          cargo fetch --manifest-path src-tauri/Cargo.toml
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          $tp = Resolve-Path "$cargoHome\git\checkouts\easytier-*\*\easytier\third_party" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $tp) { throw 'easytier third_party not found in cargo git checkouts' }
+          New-Item -ItemType Directory -Force -Path src-tauri/easytier | Out-Null
+          Copy-Item -Recurse -Force -Path $tp.Path -Destination src-tauri/easytier/third_party
+
+      - name: Build service binary
+        run: cargo build --release --target ${{ matrix.target }} --manifest-path src-tauri/Cargo.toml --bin easytier-service
+
+      - name: Stage service binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-service | Out-Null
+          Copy-Item "src-tauri/target/${{ matrix.target }}/release/easytier-service.exe" "dist-service/easytier-service-${{ matrix.arch }}.exe" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: easytier-service-fast-${{ matrix.arch }}
+          path: dist-service/*
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build-ui, build-service]
+    if: >-
+      always()
+      && inputs.release_tag != ''
+      && needs.prepare.result == 'success'
+      && needs.build-ui.result == 'success'
+      && (needs.build-service.result == 'success' || needs.build-service.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Generate update manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.prepare.outputs.version }}"
+          build="${{ github.run_number }}"
+          tag="${{ inputs.release_tag }}"
+          base="https://github.com/${{ github.repository }}/releases/download/${tag}"
+          mkdir -p release-files
+          cp artifacts/easytier-*-fast-*/*.exe release-files/
+          manifest="release-files/latest-native.json"
+          {
+            printf '{\n  "version": "%s",\n  "build": %s,\n  "tag": "%s",\n  "notes": "",\n  "assets": {\n' "$version" "$build" "$tag"
+            first=1
+            for arch in x64 arm64; do
+              f="release-files/easytier-native-ui-${arch}.exe"
+              [ -f "$f" ] || continue
+              sha=$(sha256sum "$f" | cut -d' ' -f1)
+              size=$(stat -c%s "$f")
+              if [ "$first" -eq 0 ]; then printf ',\n'; fi
+              first=0
+              printf '    "%s": {"file": "easytier-native-ui-%s.exe", "url": "%s/easytier-native-ui-%s.exe", "sha256": "%s", "size": %s}' "$arch" "$arch" "$base" "$arch" "$sha" "$size"
+            done
+            printf '\n  },\n  "service_assets": {\n'
+            first=1
+            for arch in x64 arm64; do
+              f="release-files/easytier-service-${arch}.exe"
+              [ -f "$f" ] || continue
+              sha=$(sha256sum "$f" | cut -d' ' -f1)
+              size=$(stat -c%s "$f")
+              if [ "$first" -eq 0 ]; then printf ',\n'; fi
+              first=0
+              printf '    "%s": {"file": "easytier-service-%s.exe", "url": "%s/easytier-service-%s.exe", "sha256": "%s", "size": %s}' "$arch" "$arch" "$base" "$arch" "$sha" "$size"
+            done
+            printf '\n  }\n}\n'
+          } > "$manifest"
+          cat "$manifest"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: EasyTier Native ${{ needs.prepare.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-files/*
