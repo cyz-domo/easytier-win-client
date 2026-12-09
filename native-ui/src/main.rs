@@ -869,6 +869,7 @@ struct App {
     new_dialog: Option<NewDialog>,
     public_picker: Option<PublicPicker>,
     remote_dialog: Option<RemoteDialog>,
+    remote_port_cache: std::collections::HashMap<String, u16>,
     confirm_delete: Option<(String, String)>,
     pending_active: Option<String>,
     peers: Vec<service::Peer>,
@@ -1028,6 +1029,7 @@ impl App {
             new_dialog: None,
             public_picker: None,
             remote_dialog: None,
+            remote_port_cache: std::collections::HashMap::new(),
             confirm_delete: None,
             pending_active: None,
             peers: Vec::new(),
@@ -1889,9 +1891,15 @@ impl App {
     }
 
     fn open_remote_dialog(&mut self, ctx: &egui::Context, host: String) {
+        let clean_host = host.trim().to_owned();
         let mut ports: Vec<u16> = Vec::new();
+        if let Some(&cached) = self.remote_port_cache.get(&clean_host) {
+            if cached > 0 {
+                ports.push(cached);
+            }
+        }
         if let Some(inst) = self.active_instance() {
-            if inst.rpc_port > 0 {
+            if inst.rpc_port > 0 && !ports.contains(&inst.rpc_port) {
                 ports.push(inst.rpc_port);
             }
         }
@@ -1904,9 +1912,9 @@ impl App {
             }
         }
         let default_port = ports.first().copied().unwrap_or(15888);
-        let auto_load = !host.trim().is_empty();
+        let auto_load = !clean_host.is_empty();
         self.remote_dialog = Some(RemoteDialog {
-            host: host.trim().to_owned(),
+            host: clean_host,
             port_text: default_port.to_string(),
             candidate_ports: ports,
             loading: false,
@@ -1923,7 +1931,7 @@ impl App {
         }
     }
 
-    fn start_remote_load(&mut self, ctx: &egui::Context, use_candidates: bool) {
+    fn start_remote_load(&mut self, ctx: &egui::Context, auto_scan: bool) {
         let Some(dlg) = self.remote_dialog.as_mut() else {
             return;
         };
@@ -1932,9 +1940,18 @@ impl App {
             dlg.error = Some(i18n::t("请输入目标设备的虚拟 IP 地址", "Please enter target virtual IP").to_owned());
             return;
         }
-        let primary_port = dlg.port_text.trim().parse::<u16>().unwrap_or(15888);
-        let mut ports = vec![primary_port];
-        if use_candidates {
+        let parsed_port = dlg.port_text.trim().parse::<u16>().ok().filter(|&p| p > 0);
+        let scan_default_range = auto_scan || parsed_port.is_none();
+        let mut ports = Vec::new();
+        if let Some(p) = parsed_port {
+            ports.push(p);
+        }
+        if scan_default_range {
+            if let Some(&cached) = self.remote_port_cache.get(&host) {
+                if cached > 0 && !ports.contains(&cached) {
+                    ports.push(cached);
+                }
+            }
             for &p in &dlg.candidate_ports {
                 if !ports.contains(&p) {
                     ports.push(p);
@@ -1949,7 +1966,7 @@ impl App {
         dlg.rx = Some(rx);
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let res = service::remote_config_load(&host, &ports);
+            let res = service::remote_config_load(&host, &ports, scan_default_range);
             let _ = tx.send(RemoteMsg::Loaded(res));
             repaint.request_repaint();
         });
@@ -2604,7 +2621,9 @@ impl App {
         if self.remote_dialog.is_some() {
             let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             let mut do_connect = false;
+            let mut do_auto_discover = false;
             let mut do_save = false;
+            let mut discovered_cache: Option<(String, u16)> = None;
             {
                 let dlg = self.remote_dialog.as_mut().expect("checked");
                 if let Some(rx) = &dlg.rx {
@@ -2614,6 +2633,7 @@ impl App {
                             RemoteMsg::Loaded(Ok(cfg)) => {
                                 dlg.loading = false;
                                 dlg.port_text = cfg.port.to_string();
+                                discovered_cache = Some((dlg.host.trim().to_owned(), cfg.port));
                                 dlg.orig = Some(cfg.clone());
                                 dlg.edit = Some(cfg);
                                 dlg.error = None;
@@ -2704,7 +2724,7 @@ impl App {
                             if kit::button(
                                 ui,
                                 kit::Btn::new(if dlg.loading {
-                                    i18n::t("连接中…", "Loading…")
+                                    i18n::t("探测中…", "Loading…")
                                 } else {
                                     i18n::t("连接读取", "Connect")
                                 })
@@ -2715,6 +2735,20 @@ impl App {
                             .clicked()
                             {
                                 do_connect = true;
+                            }
+                            if kit::button(
+                                ui,
+                                kit::Btn::new(i18n::t("自动发现", "Auto Detect"))
+                                    .enabled(!dlg.loading && !dlg.saving)
+                                    .height(FORM_ROW_H),
+                            )
+                            .on_hover_text(i18n::t(
+                                "自动扫描 15888-15919 及已知端口并匹配该设备的实例",
+                                "Scan 15888-15919 and known ports to match this peer's RPC instance",
+                            ))
+                            .clicked()
+                            {
+                                do_auto_discover = true;
                             }
                             if dlg.loading || dlg.saving {
                                 ui.spinner();
@@ -3112,8 +3146,15 @@ impl App {
                         });
                     });
             }
+            if let Some((h, p)) = discovered_cache {
+                if !h.is_empty() && p > 0 {
+                    self.remote_port_cache.insert(h, p);
+                }
+            }
             if close {
                 self.remote_dialog = None;
+            } else if do_auto_discover {
+                self.start_remote_load(ctx, true);
             } else if do_connect {
                 self.start_remote_load(ctx, false);
             } else if do_save {

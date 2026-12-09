@@ -1100,6 +1100,46 @@ mod windows_service {
                 serde_json::to_value(info).map_err(|e| ("invalid_response", e.to_string()))
             }
             #[cfg(feature = "remote-rpc")]
+            "remote_config_auto_discover" => {
+                let host = req
+                    .payload
+                    .get("host")
+                    .and_then(|v| v.as_str())
+                    .ok_or(("invalid_request", "missing host".into()))?
+                    .to_owned();
+                let preferred_ports: Vec<u16> = req
+                    .payload
+                    .get("preferred_ports")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_u64().and_then(|p| u16::try_from(p).ok()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let virtual_ip = req
+                    .payload
+                    .get("virtual_ip")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&host)
+                    .to_owned();
+                let scan_default_range = req
+                    .payload
+                    .get("scan_default_range")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let rt = rpc_runtime().map_err(|e| ("operation_failed", e))?;
+                let info = rt
+                    .block_on(remote_rpc::auto_discover_remote_instance(
+                        &host,
+                        &preferred_ports,
+                        &virtual_ip,
+                        scan_default_range,
+                    ))
+                    .map_err(|e| ("operation_failed", e))?;
+                serde_json::to_value(info).map_err(|e| ("invalid_response", e.to_string()))
+            }
+            #[cfg(feature = "remote-rpc")]
             "remote_config_load" => {
                 let host = req
                     .payload

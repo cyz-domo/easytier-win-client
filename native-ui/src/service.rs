@@ -1537,53 +1537,31 @@ fn clean_vec(xs: &[String]) -> Vec<String> {
         .collect()
 }
 
-pub fn remote_config_load(host: &str, ports: &[u16]) -> Result<RemoteConfigEdit, String> {
-    // Probe candidate RPC ports in parallel so unreachable ports fail fast
-    // instead of multiplying per-port timeouts sequentially.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let total = ports.len();
-    for &port in ports {
-        let tx = tx.clone();
-        let host = host.to_owned();
-        std::thread::spawn(move || {
-            let res = pipe_request(
-                "remote_config_discover",
-                &json!({ "host": host, "port": port, "virtual_ip": host }),
-            )
-            .and_then(|v| {
-                let id = text_field(&v, "instance_id");
-                let hostname = text_field(&v, "hostname");
-                if id.is_empty() {
-                    Err("未返回远端实例 ID".to_owned())
-                } else {
-                    Ok((id, hostname, port))
-                }
-            });
-            let _ = tx.send(res);
-        });
+pub fn remote_config_load(
+    host: &str,
+    ports: &[u16],
+    scan_default_range: bool,
+) -> Result<RemoteConfigEdit, String> {
+    let disc = pipe_request(
+        "remote_config_auto_discover",
+        &json!({
+            "host": host,
+            "preferred_ports": ports,
+            "virtual_ip": host,
+            "scan_default_range": scan_default_range,
+        }),
+    )?;
+    let instance_id = text_field(&disc, "instance_id");
+    let disc_host = text_field(&disc, "hostname");
+    let port = disc
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .or_else(|| ports.first().copied())
+        .unwrap_or(15888);
+    if instance_id.is_empty() {
+        return Err("未返回远端实例 ID".to_owned());
     }
-    drop(tx);
-
-    let mut last_err = String::new();
-    let mut found: Option<(String, String, u16)> = None;
-    for _ in 0..total {
-        match rx.recv() {
-            Ok(Ok(hit)) => {
-                found = Some(hit);
-                break;
-            }
-            Ok(Err(e)) => {
-                last_err = e;
-            }
-            Err(_) => break,
-        }
-    }
-    let Some((instance_id, disc_host, port)) = found else {
-        if last_err.is_empty() {
-            return Err("未能通过已知 RPC 端口连接到目标设备".to_owned());
-        }
-        return Err(last_err);
-    };
 
     let raw = pipe_request(
         "remote_config_load",

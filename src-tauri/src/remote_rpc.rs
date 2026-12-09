@@ -563,6 +563,8 @@ pub struct RemoteInstanceInfo {
     pub instance_id: String,
     pub hostname: String,
     pub virtual_ip: String,
+    #[serde(default)]
+    pub port: u16,
 }
 
 /// Discover the remote instance UUID by matching a peer's virtual IP in its
@@ -600,6 +602,7 @@ pub async fn discover_remote_instance(host: &str, port: u16, virtual_ip: &str) -
                     instance_id: node_info.inst_id.clone(),
                     hostname: node_info.hostname.clone(),
                     virtual_ip: ip,
+                    port,
                 });
             }
 
@@ -643,7 +646,7 @@ pub async fn discover_remote_instance(host: &str, port: u16, virtual_ip: &str) -
                     if inst.is_empty() {
                         return Err("该节点未上报实例 ID（可能版本过旧或未开启配置管理）".to_string());
                     }
-                    return Ok(RemoteInstanceInfo { instance_id: inst, hostname, virtual_ip: ip });
+                    return Ok(RemoteInstanceInfo { instance_id: inst, hostname, virtual_ip: ip, port });
                 }
             }
             Err(format!("未在远端成员列表中找到虚拟 IP {ip} 的实例"))
@@ -657,6 +660,125 @@ pub async fn discover_remote_instance(host: &str, port: u16, virtual_ip: &str) -
             set_connect_cooldown(&endpoint, m.clone());
             Err(m)
         }
+    }
+}
+
+/// Standard EasyTier RPC port auto-allocation range (`15888..=15919`), covering
+/// both upstream `easytier-core` (`15888..15900`) and multi-instance clients.
+const AUTO_DISCOVER_PORT_START: u16 = 15888;
+const AUTO_DISCOVER_PORT_END: u16 = 15919;
+const TCP_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+
+/// Build the deduplicated candidate port list: caller's preferred ports first,
+/// followed by the standard EasyTier range `15888..=15919`.
+fn build_candidate_ports(preferred: &[u16], include_default_range: bool) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for &p in preferred {
+        if p > 0 && !ports.contains(&p) {
+            ports.push(p);
+        }
+    }
+    if include_default_range {
+        for p in AUTO_DISCOVER_PORT_START..=AUTO_DISCOVER_PORT_END {
+            if !ports.contains(&p) {
+                ports.push(p);
+            }
+        }
+    }
+    ports
+}
+
+/// Fast two-phase remote RPC port auto-discovery:
+/// 1. Concurrently TCP-probe all candidate ports with a short timeout (does not
+///    consume RPC semaphore permits; refused ports fail in milliseconds).
+/// 2. Run `discover_remote_instance` only on ports that accepted TCP, matching
+///    `virtual_ip` so multi-instance hosts resolve to the exact instance port.
+pub async fn auto_discover_remote_instance(
+    host: &str,
+    preferred_ports: &[u16],
+    virtual_ip: &str,
+    scan_default_range: bool,
+) -> Result<RemoteInstanceInfo, String> {
+    let ip: IpAddr = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .map_err(|_| "RPC URL host must be an IP address, not a domain name".to_string())?;
+    if !is_allowed_rpc_ip(ip) {
+        return Err(
+            "RPC URL host must be a private, loopback, link-local, or EasyTier virtual IP"
+                .to_string(),
+        );
+    }
+
+    let candidates = build_candidate_ports(preferred_ports, scan_default_range);
+    if candidates.is_empty() {
+        return Err("未提供可探测的 RPC 端口".to_string());
+    }
+
+    // Phase 1: concurrent lightweight TCP pre-scan (up to 16 in flight).
+    let limiter = Arc::new(tokio::sync::Semaphore::new(16));
+    let mut handles = Vec::with_capacity(candidates.len());
+    for (idx, port) in candidates.iter().copied().enumerate() {
+        let permit_sem = Arc::clone(&limiter);
+        handles.push(tokio::spawn(async move {
+            let _permit = permit_sem.acquire_owned().await.ok()?;
+            let addr = std::net::SocketAddr::new(ip, port);
+            match tokio::time::timeout(TCP_PROBE_TIMEOUT, tokio::net::TcpStream::connect(addr))
+                .await
+            {
+                Ok(Ok(_stream)) => Some((idx, port)),
+                _ => None,
+            }
+        }));
+    }
+
+    let mut open_ports: Vec<(usize, u16)> = Vec::new();
+    for h in handles {
+        if let Ok(Some(hit)) = h.await {
+            open_ports.push(hit);
+        }
+    }
+    open_ports.sort_by_key(|(idx, _)| *idx);
+
+    if open_ports.is_empty() {
+        let range_hint = if scan_default_range {
+            format!("（已扫描 {AUTO_DISCOVER_PORT_START}-{AUTO_DISCOVER_PORT_END} 及指定端口）")
+        } else {
+            format!(
+                "（已探测端口 {}）",
+                candidates
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        return Err(format!(
+            "未在目标设备 {host} 发现开放的 RPC 端口{range_hint}：请确认对端已开启「允许远程管理」且防火墙放行对应端口，或手动填写对端 RPC 端口"
+        ));
+    }
+
+    // Phase 2: validate each open port via EasyTier RPC and match `virtual_ip`.
+    let mut last_err = String::new();
+    for (_, port) in &open_ports {
+        match discover_remote_instance(host, *port, virtual_ip).await {
+            Ok(info) => return Ok(info),
+            Err(e) => {
+                last_err = format!("端口 {port}: {e}");
+            }
+        }
+    }
+
+    let ports_str = open_ports
+        .iter()
+        .map(|(_, p)| p.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if last_err.is_empty() {
+        Err(format!("已探测到开放端口 [{ports_str}]，但未匹配到目标实例"))
+    } else {
+        Err(format!("已探测开放端口 [{ports_str}]，但均未成功读取：{last_err}"))
     }
 }
 
