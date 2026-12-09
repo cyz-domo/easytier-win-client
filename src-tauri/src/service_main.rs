@@ -571,7 +571,7 @@ mod windows_service {
             let mut baselines = SYNC_BASELINES.lock().unwrap();
             match baselines.get(&cfg.id) {
                 None => {
-                    baselines.insert(cfg.id.clone(), live_toml);
+                    baselines.insert(cfg.id.clone(), live_toml.clone());
                     false
                 }
                 Some(prev) if prev == &live_toml => false,
