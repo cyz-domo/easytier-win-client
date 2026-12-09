@@ -835,6 +835,7 @@ struct RemoteDialog {
     loading: bool,
     saving: bool,
     tab: usize,
+    persist_remote: bool,
     error: Option<String>,
     saved_msg: Option<String>,
     orig: Option<service::RemoteConfigEdit>,
@@ -853,6 +854,8 @@ struct App {
     config: config::NetworkConfig,
     config_dirty: bool,
     config_source: String,
+    config_loaded_id: String,
+    config_conflict_notified: String,
     config_error: Option<String>,
     show_advanced: bool,
     peer_urls_open: bool,
@@ -1013,6 +1016,8 @@ impl App {
             config: config::NetworkConfig::default(),
             config_dirty: false,
             config_source: String::new(),
+            config_loaded_id: String::new(),
+            config_conflict_notified: String::new(),
             config_error: None,
             show_advanced: false,
             peer_urls_open: false,
@@ -1173,12 +1178,9 @@ impl App {
         self.light = theme::apply(ctx, self.theme_mode, &self.style_dark, &self.style_light);
     }
 
-    fn ensure_config(&mut self) {
-        if self.config_dirty {
-            return;
-        }
+    fn ensure_config(&mut self) -> Option<(String, bool)> {
         let Some(inst) = self.active_instance().cloned() else {
-            return;
+            return None;
         };
         let web_mode = inst.is_web_managed();
         let source_key = if web_mode {
@@ -1191,8 +1193,24 @@ impl App {
             inst.config_toml.clone()
         };
         if (!web_mode && inst.config_toml.is_empty()) || source_key == self.config_source {
-            return;
+            return None;
         }
+        let same_instance = !self.config_loaded_id.is_empty() && self.config_loaded_id == inst.id;
+        if self.config_dirty {
+            if same_instance && self.config_conflict_notified != source_key {
+                self.config_conflict_notified = source_key;
+                return Some((
+                    i18n::t(
+                        "远端配置已变更，当前保留本机未保存修改",
+                        "Remote config changed; keeping your unsaved local edits",
+                    )
+                    .to_owned(),
+                    false,
+                ));
+            }
+            return None;
+        }
+        let external_update = same_instance && !self.config_source.is_empty();
         if web_mode {
             self.toml_extra = empty_toml_extra();
             self.toml_editor.clear();
@@ -1233,6 +1251,20 @@ impl App {
         self.config_server_text = inst.config_server.clone().unwrap_or_default();
         self.machine_id_text = inst.machine_id.clone().unwrap_or_default();
         self.config_source = source_key;
+        self.config_loaded_id = inst.id;
+        self.config_conflict_notified.clear();
+        if external_update {
+            Some((
+                i18n::t(
+                    "检测到远端配置更新，已自动同步到本机配置页",
+                    "Remote config change detected and synced to Config tab",
+                )
+                .to_owned(),
+                true,
+            ))
+        } else {
+            None
+        }
     }
 
     fn update_traffic(&mut self) {
@@ -1922,6 +1954,7 @@ impl App {
             loading: false,
             saving: false,
             tab: 0,
+            persist_remote: true,
             error: None,
             saved_msg: None,
             orig: None,
@@ -1982,6 +2015,7 @@ impl App {
             return;
         };
         let host = dlg.host.trim().to_owned();
+        let persist_remote = dlg.persist_remote;
         let (tx, rx) = std::sync::mpsc::channel();
         dlg.saving = true;
         dlg.error = None;
@@ -1989,7 +2023,8 @@ impl App {
         dlg.rx = Some(rx);
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let res = service::remote_config_patch(&host, &orig, &edit).map(|mode| (edit, mode));
+            let res = service::remote_config_patch(&host, &orig, &edit, persist_remote)
+                .map(|mode| (edit, mode));
             let _ = tx.send(RemoteMsg::Saved(res));
             repaint.request_repaint();
         });
@@ -2640,6 +2675,7 @@ impl App {
                             RemoteMsg::Loaded(Ok(cfg)) => {
                                 dlg.loading = false;
                                 dlg.port_text = cfg.port.to_string();
+                                dlg.persist_remote = cfg.can_overwrite;
                                 discovered_cache = Some((dlg.host.trim().to_owned(), cfg.port));
                                 dlg.orig = Some(cfg.clone());
                                 dlg.edit = Some(cfg);
@@ -2651,18 +2687,31 @@ impl App {
                             }
                             RemoteMsg::Saved(Ok((updated, mode))) => {
                                 dlg.saving = false;
+                                // If remote virtual IPv4 changed, keep dialog host & port cache in sync.
+                                if !updated.dhcp {
+                                    let new_ip = updated.ipv4_addr.trim();
+                                    let old_ip = dlg
+                                        .orig
+                                        .as_ref()
+                                        .map(|o| o.ipv4_addr.trim())
+                                        .unwrap_or("");
+                                    if !new_ip.is_empty() && new_ip != old_ip && dlg.host.trim() == old_ip {
+                                        dlg.host = new_ip.to_owned();
+                                        discovered_cache = Some((new_ip.to_owned(), updated.port));
+                                    }
+                                }
                                 dlg.orig = Some(updated.clone());
                                 dlg.edit = Some(updated);
                                 dlg.error = None;
                                 dlg.saved_msg = Some(match mode {
                                     service::RemoteSaveMode::HotPatch => i18n::t(
-                                        "配置已热更新并在远端生效（未中断网络）",
-                                        "Config hot-patched remotely (zero downtime)",
+                                        "配置已热更新并在远端生效（未中断网络；仅当前运行生效）",
+                                        "Config hot-patched remotely (zero downtime; runtime only)",
                                     )
                                     .to_owned(),
                                     service::RemoteSaveMode::FullReload => i18n::t(
-                                        "配置已下发并触发远端实例重载（网络名称与密钥已锁定保留）",
-                                        "Config pushed and remote instance reloaded (network name/secret preserved)",
+                                        "配置已持久化写入远端并重载生效（重启不丢失，网络名称与密钥已锁定）",
+                                        "Config persisted and reloaded remotely (survives restarts)",
                                     )
                                     .to_owned(),
                                     service::RemoteSaveMode::NoChange => i18n::t(
@@ -3106,11 +3155,36 @@ impl App {
                                 });
                         }
 
-                        ui.add_space(10.0);
-                        let (dirty, needs_reload) = match (&dlg.orig, &dlg.edit) {
-                            (Some(o), Some(e)) => (e.is_dirty(o), e.has_full_only_changes(o)),
-                            _ => (false, false),
+                        ui.add_space(8.0);
+                        let (dirty, must_reload, can_overwrite) = match (&dlg.orig, &dlg.edit) {
+                            (Some(o), Some(e)) => {
+                                (e.is_dirty(o), e.has_full_only_changes(o), e.can_overwrite)
+                            }
+                            _ => (false, false, false),
                         };
+                        if can_overwrite {
+                            ui.horizontal(|ui| {
+                                let mut checked = must_reload || dlg.persist_remote;
+                                ui.add_enabled_ui(!must_reload, |ui| {
+                                    if ui
+                                        .checkbox(
+                                            &mut checked,
+                                            RichText::new(i18n::t(
+                                                "持久化到远端配置文件（重启不丢失，短暂重连 1~3 秒）",
+                                                "Persist to remote config file (survives restarts; brief ~2s reload)",
+                                            ))
+                                            .size(FONT_SM)
+                                            .color(MUTED()),
+                                        )
+                                        .changed()
+                                    {
+                                        dlg.persist_remote = checked;
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                        }
+                        let needs_reload = must_reload || (can_overwrite && dlg.persist_remote);
                         ui.horizontal(|ui| {
                             if kit::button(ui, kit::Btn::new(i18n::t("关闭", "Close")).width(72.0).height(30.0))
                                 .clicked()
@@ -3120,8 +3194,8 @@ impl App {
                             if dirty && needs_reload {
                                 ui.label(
                                     RichText::new(i18n::t(
-                                        "含高级项修改，下发时远端将短暂重连",
-                                        "Includes advanced changes; remote will briefly reload",
+                                        "下发时远端将重载持久化，网络短暂重连",
+                                        "Remote will persist and briefly reload",
                                     ))
                                     .size(FONT_XS)
                                     .color(WARN()),
@@ -3133,7 +3207,7 @@ impl App {
                                 } else if !dirty {
                                     i18n::t("无修改", "No Changes")
                                 } else if needs_reload {
-                                    i18n::t("重载并下发", "Reload & Push")
+                                    i18n::t("持久化并下发", "Persist & Push")
                                 } else {
                                     i18n::t("热更新下发", "Hot Patch")
                                 };
@@ -3141,7 +3215,7 @@ impl App {
                                     ui,
                                     kit::Btn::new(save_lbl)
                                         .kind(kit::BtnKind::Primary)
-                                        .width(116.0)
+                                        .width(120.0)
                                         .height(30.0)
                                         .enabled(dirty && !dlg.saving && !dlg.loading),
                                 )
@@ -3226,7 +3300,9 @@ impl App {
                                 self.set_active(pending);
                             }
                         }
-                        self.ensure_config();
+                        if let Some((msg, ok)) = self.ensure_config() {
+                            self.toast(ctx, msg, ok);
+                        }
                         let running = self.active_running();
                         if self.prev_running && !running {
                             self.reset_session();

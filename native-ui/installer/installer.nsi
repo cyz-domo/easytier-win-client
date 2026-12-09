@@ -229,7 +229,8 @@ Function PreserveNewerCore
   FileWrite $1 "if ($$localVer -gt $$pkgVer) {$\r$\n"
   FileWrite $1 "  Write-Output ('检测到本地内核 v' + $$localVer + ' 高于安装包内置内核 v' + $$pkgVer + '，将保留本地内核。')$\r$\n"
   FileWrite $1 "  if (Test-Path $$BackupDir) { Remove-Item $$BackupDir -Recurse -Force -ErrorAction SilentlyContinue }$\r$\n"
-  FileWrite $1 "  Copy-Item (Join-Path $$InstDir 'core') $$BackupDir -Recurse -Force$\r$\n"
+  FileWrite $1 "  New-Item -ItemType Directory -Force -Path $$BackupDir | Out-Null$\r$\n"
+  FileWrite $1 "  Get-ChildItem (Join-Path $$InstDir 'core') | Where-Object { $$_.Name -notlike '*.old.*' } | Copy-Item -Destination $$BackupDir -Recurse -Force$\r$\n"
   FileWrite $1 "}$\r$\n"
   FileClose $1
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\preserve-core.ps1" -InstDir "$INSTDIR" -BackupDir "$PLUGINSDIR\preserved-core" -BundledVer "${EASYTIER_VERSION}"'

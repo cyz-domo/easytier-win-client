@@ -1717,31 +1717,43 @@ pub fn remote_config_load(
     })
 }
 
-fn port_forwards_to_json(pfs: &[RemotePortForward]) -> Vec<Value> {
-    pfs.iter()
-        .filter(|pf| !pf.bind_ip.trim().is_empty() && !pf.dst_ip.trim().is_empty())
-        .map(|pf| {
-            json!({
-                "proto": if pf.proto.trim().is_empty() { "tcp" } else { pf.proto.trim() },
-                "bind_ip": pf.bind_ip.trim(),
-                "bind_port": pf.bind_port,
-                "dst_ip": pf.dst_ip.trim(),
-                "dst_port": pf.dst_port,
-            })
-        })
-        .collect()
+fn port_forwards_to_json(pfs: &[RemotePortForward]) -> Result<Vec<Value>, String> {
+    let mut out = Vec::with_capacity(pfs.len());
+    for (idx, pf) in pfs.iter().enumerate() {
+        let bind_ip = pf.bind_ip.trim();
+        let dst_ip = pf.dst_ip.trim();
+        if bind_ip.is_empty() || dst_ip.is_empty() {
+            return Err(format!("第 {} 条端口转发规则的监听 IP 或目标 IP 不能为空", idx + 1));
+        }
+        if pf.bind_port == 0 || pf.dst_port == 0 {
+            return Err(format!("第 {} 条端口转发规则的端口必须大于 0", idx + 1));
+        }
+        out.push(json!({
+            "proto": if pf.proto.trim().is_empty() { "tcp" } else { pf.proto.trim() },
+            "bind_ip": bind_ip,
+            "bind_port": pf.bind_port,
+            "dst_ip": dst_ip,
+            "dst_port": pf.dst_port,
+        }));
+    }
+    Ok(out)
 }
 
 pub fn remote_config_patch(
     host: &str,
     orig: &RemoteConfigEdit,
     edited: &RemoteConfigEdit,
+    persist_to_disk: bool,
 ) -> Result<RemoteSaveMode, String> {
     if !edited.is_dirty(orig) {
         return Ok(RemoteSaveMode::NoChange);
     }
 
-    if edited.has_full_only_changes(orig) {
+    let pf_json = port_forwards_to_json(&edited.port_forwards)?;
+    let must_reload = edited.has_full_only_changes(orig);
+    let use_full_reload = must_reload || (persist_to_disk && orig.can_overwrite);
+
+    if use_full_reload {
         if !orig.can_overwrite {
             return Err("远端实例为只读配置，不支持修改需要重建实例的高级参数（仅支持热更新项）".to_owned());
         }
@@ -1761,7 +1773,7 @@ pub fn remote_config_patch(
         set("routes", json!(routes));
         set("exit_nodes", json!(clean_vec(&edited.exit_nodes)));
         set("mapped_listeners", json!(clean_vec(&edited.mapped_listeners)));
-        set("port_forwards", Value::Array(port_forwards_to_json(&edited.port_forwards)));
+        set("port_forwards", Value::Array(pf_json));
         set("enable_vpn_portal", Value::Bool(edited.enable_vpn_portal));
         set("vpn_portal_listen_port", json!(i32::from(edited.vpn_portal_listen_port)));
         set(
@@ -1836,7 +1848,7 @@ pub fn remote_config_patch(
         )?;
 
         // If patch-only fields (ipv6 / tcp_whitelist / udp_whitelist) also changed,
-        // apply them via PatchConfig after the instance reloads.
+        // retry applying them via PatchConfig after the reloaded instance comes back.
         let mut extra = serde_json::Map::new();
         if edited.ipv6_addr.trim() != orig.ipv6_addr.trim() && !edited.ipv6_addr.trim().is_empty() {
             extra.insert("ipv6".to_owned(), Value::String(edited.ipv6_addr.trim().to_owned()));
@@ -1848,15 +1860,36 @@ pub fn remote_config_patch(
             extra.insert("udp_whitelist".to_owned(), json!(clean_vec(&edited.udp_whitelist)));
         }
         if !extra.is_empty() {
-            let _ = pipe_request(
-                "remote_config_patch",
-                &json!({
-                    "host": host,
-                    "port": edited.port,
-                    "instance_id": edited.instance_id,
-                    "patch": Value::Object(extra),
-                }),
-            );
+            let patch_host = if !edited.dhcp
+                && !edited.ipv4_addr.trim().is_empty()
+                && edited.ipv4_addr.trim() != orig.ipv4_addr.trim()
+            {
+                edited.ipv4_addr.trim()
+            } else {
+                host
+            };
+            let payload = json!({
+                "host": patch_host,
+                "port": edited.port,
+                "instance_id": edited.instance_id,
+                "patch": Value::Object(extra),
+            });
+            let mut last_err = None;
+            for _ in 0..5 {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                match pipe_request("remote_config_patch", &payload) {
+                    Ok(_) => {
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if let Some(err) = last_err {
+                return Err(format!(
+                    "主配置已重载生效，但补写 IPv6/端口白名单失败：{err}"
+                ));
+            }
         }
         return Ok(RemoteSaveMode::FullReload);
     }
@@ -1937,10 +1970,7 @@ pub fn remote_config_patch(
     }
 
     if edited.port_forwards != orig.port_forwards {
-        patch.insert(
-            "port_forwards".to_owned(),
-            Value::Array(port_forwards_to_json(&edited.port_forwards)),
-        );
+        patch.insert("port_forwards".to_owned(), Value::Array(pf_json));
     }
 
     let orig_tcp_wl = clean_vec(&orig.tcp_whitelist);

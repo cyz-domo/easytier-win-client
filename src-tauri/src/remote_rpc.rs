@@ -36,8 +36,8 @@ use easytier::proto::{
         },
         manage::{
             ListNetworkInstanceMetaRequest, ListNetworkInstanceRequest, NetworkConfig,
-            PortForwardConfig, RunNetworkInstanceRequest, WebClientService,
-            WebClientServiceClientFactory,
+            PortForwardConfig, RunNetworkInstanceRequest, ValidateConfigRequest,
+            WebClientService, WebClientServiceClientFactory,
         },
     },
     common::{
@@ -530,6 +530,42 @@ pub async fn local_status_query(port: u16) -> Result<Value, String> {
             "proxy_cidrs": node_info.proxy_cidrs,
         },
     }))
+}
+
+/// Fetch the running local instance's authoritative configuration rendered as
+/// canonical TOML (`ConfigRpc::get_config` -> `WebClientService::validate_config`).
+/// Used by `easytier-service` to persist remote RPC edits back into `instances.json`.
+pub async fn fetch_local_running_toml(port: u16) -> Result<String, String> {
+    let endpoint = endpoint_for("127.0.0.1", port).map_err(|e| e.to_string())?;
+    let result = call_with_endpoint(&endpoint, &format!("rpc-127.0.0.1-{port}"), "fetch_local_toml", |client| {
+        Box::pin(async move {
+            let cfg_stub = client
+                .scoped_client::<ConfigRpcClientFactory<BaseController>>("".to_string())
+                .await
+                .map_err(|e| format!("connect failed: {e:#}"))?;
+            let resp = cfg_stub
+                .get_config(rpc_controller(), GetConfigRequest { instance: None })
+                .await
+                .map_err(|e| format!("get_config failed: {e:#}"))?;
+            let Some(cfg) = resp.config else {
+                return Err("empty config".to_string());
+            };
+            let web_stub = client
+                .scoped_client::<WebClientServiceClientFactory<BaseController>>("".to_string())
+                .await
+                .map_err(|e| format!("connect failed: {e:#}"))?;
+            let validated = web_stub
+                .validate_config(rpc_controller(), ValidateConfigRequest { config: Some(cfg) })
+                .await
+                .map_err(|e| format!("validate_config failed: {e:#}"))?;
+            if validated.toml_config.trim().is_empty() {
+                return Err("empty toml output".to_string());
+            }
+            Ok(validated.toml_config)
+        })
+    })
+    .await;
+    result.map_err(|e| e.to_string())
 }
 
 fn explain_timeout(method: &str, e: &easytier::proto::rpc_types::error::Error) -> String {

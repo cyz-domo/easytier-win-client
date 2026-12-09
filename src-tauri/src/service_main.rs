@@ -535,6 +535,78 @@ mod windows_service {
     /// `desired_state` stayed Running. Attempts are throttled and a run of
     /// consecutive failures enters a cooldown so a crashing core cannot turn
     /// into an unbounded restart loop.
+    static SYNC_BASELINES: std::sync::LazyLock<Mutex<HashMap<String, String>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    fn clear_sync_baseline(id: &str) {
+        if let Ok(mut map) = SYNC_BASELINES.lock() {
+            map.remove(id);
+        }
+    }
+
+    /// Pull the running core's canonical TOML via local loopback RPC and, if it
+    /// diverged from the baseline captured when the instance started (meaning
+    /// an external peer modified it via remote RPC), persist it back into
+    /// `instances.json` so restarts and the local UI stay in sync.
+    #[cfg(feature = "remote-rpc")]
+    fn sync_running_config_if_changed(
+        state: &Arc<Mutex<config_store::ServiceState>>,
+        cfg: &config_store::InstanceConfig,
+        logger: &ServiceLogger,
+    ) {
+        if !cfg.remote_manage_enabled
+            || runtime_manager::effective_config_server(cfg).is_some()
+            || cfg.rpc_port == 0
+        {
+            return;
+        }
+        let Ok(rt) = rpc_runtime() else {
+            return;
+        };
+        let Ok(live_toml) = rt.block_on(remote_rpc::fetch_local_running_toml(cfg.rpc_port)) else {
+            return;
+        };
+
+        let changed = {
+            let mut baselines = SYNC_BASELINES.lock().unwrap();
+            match baselines.get(&cfg.id) {
+                None => {
+                    baselines.insert(cfg.id.clone(), live_toml);
+                    false
+                }
+                Some(prev) if prev == &live_toml => false,
+                Some(_) => {
+                    baselines.insert(cfg.id.clone(), live_toml.clone());
+                    true
+                }
+            }
+        };
+
+        if changed {
+            let mut s = state.lock().unwrap();
+            if let Some(inst) = s.instances.iter_mut().find(|x| x.id == cfg.id) {
+                if inst.config_toml != live_toml {
+                    inst.config_toml = live_toml;
+                    let state_path = config_store::data_dir().join("instances.json");
+                    let _ = config_store::save(&state_path, &s);
+                    service_log(
+                        logger,
+                        "INFO",
+                        format!("synced remote-patched config back to instances.json for {}", cfg.id),
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(not(feature = "remote-rpc"))]
+    fn sync_running_config_if_changed(
+        _state: &Arc<Mutex<config_store::ServiceState>>,
+        _cfg: &config_store::InstanceConfig,
+        _logger: &ServiceLogger,
+    ) {
+    }
+
     fn watchdog(
         state: Arc<Mutex<config_store::ServiceState>>,
         runtime: Arc<Mutex<runtime_manager::RuntimeManager>>,
@@ -572,6 +644,7 @@ mod windows_service {
             for cfg in desired {
                 if runtime.lock().unwrap().instance_running(&cfg.id) {
                     track.remove(&cfg.id);
+                    sync_running_config_if_changed(&state, &cfg, &logger);
                     continue;
                 }
                 let now = std::time::Instant::now();
@@ -853,6 +926,7 @@ mod windows_service {
                 } else {
                     s.instances.push(c.clone());
                 }
+                clear_sync_baseline(&c.id);
                 Ok(serde_json::to_value(c).unwrap())
             }
             "remove_instance" => {
@@ -867,6 +941,7 @@ mod windows_service {
                         return Err(("busy", "instance is running".into()));
                     }
                     s.instances.remove(pos);
+                    clear_sync_baseline(id);
                     // Drop the retained log/error buffers (up to MAX_LOG_BYTES
                     // each) and any cached web-server configs so deleted
                     // instances leave no residual state.
@@ -885,6 +960,23 @@ mod windows_service {
                     .get("instance_id")
                     .and_then(|v| v.as_str())
                     .ok_or(("invalid_request", "missing instance_id".into()))?;
+                if req.command == "stop_instance" {
+                    // Before stopping a remotely managed instance, capture any
+                    // recent remote RPC config edits into `instances.json` so
+                    // restarting the network never loses them.
+                    let cfg_opt = {
+                        let s = state.lock().unwrap();
+                        s.instances.iter().find(|x| x.id == id).cloned()
+                    };
+                    if let Some(cfg_snap) = cfg_opt {
+                        if runtime.lock().unwrap().instance_running(&cfg_snap.id) {
+                            sync_running_config_if_changed(state, &cfg_snap, logger);
+                        }
+                    }
+                    clear_sync_baseline(id);
+                } else {
+                    clear_sync_baseline(id);
+                }
                 let mut s = state.lock().unwrap();
                 let c = s
                     .instances
