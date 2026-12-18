@@ -288,7 +288,7 @@ pub fn extract_core_failure_reason(log_text: &str, exit_code: Option<i32>) -> St
     if joined.contains("Failed to create adapter")
         || (lower.contains("wintun") && (lower.contains("error") || lower.contains("fail") || lower.contains("denied")))
     {
-        return "虚拟网卡创建失败（Wintun），请重试或检查网卡驱动".to_owned();
+        return "虚拟网卡创建失败（Wintun），请检查虚拟网卡名称（dev_name）是否与其他网络冲突，或重试".to_owned();
     }
 
     // 3. TOML / CLI config parse error.
@@ -297,20 +297,42 @@ pub fn extract_core_failure_reason(log_text: &str, exit_code: Option<i32>) -> St
             || l.contains("failed to parse config")
             || l.contains("invalid config")
     }) {
-        let short: String = line.chars().take(80).collect();
+        let short: String = line.chars().take(120).collect();
         return format!("配置解析失败：{short}");
     }
 
     // 4. Generic last ERROR / Caused by line from core stderr/stdout.
-    if let Some(line) = cleaned_lines.iter().rev().find(|l| {
+    //    If the matched line is a summary header ending with ':' (such as
+    //    "some instances stopped with errors:" or "Caused by:"), pull in the
+    //    following detail lines so the root cause is not truncated away.
+    if let Some((idx, line)) = cleaned_lines.iter().enumerate().rev().find(|(_, l)| {
         l.contains("ERROR ") || l.contains("error=") || l.contains("Caused by:") || l.starts_with("Error:")
     }) {
         let detail = line
             .split_once("error=")
             .map(|(_, r)| r.trim())
             .or_else(|| line.split_once("ERROR ").map(|(_, r)| r.trim()))
-            .unwrap_or(line.as_str());
-        let short: String = detail.chars().take(80).collect();
+            .unwrap_or(line.as_str())
+            .trim();
+        let combined = if detail.is_empty() || detail.ends_with(':') {
+            let tail: Vec<&str> = cleaned_lines
+                .iter()
+                .skip(idx + 1)
+                .take(3)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if tail.is_empty() {
+                detail.to_owned()
+            } else if detail.eq_ignore_ascii_case("Caused by:") {
+                tail.join(" ")
+            } else {
+                format!("{detail} {}", tail.join(" "))
+            }
+        } else {
+            detail.to_owned()
+        };
+        let short: String = combined.chars().take(140).collect();
         return format!("内核启动失败：{short}");
     }
 
@@ -542,6 +564,36 @@ impl RuntimeManager {
         }
         self.adopted.clear();
     }
+}
+
+/// Returns a user-facing error message if another currently running instance
+/// already uses the same local TUN `dev_name`.
+pub fn check_dev_name_conflict(
+    runtime: &mut RuntimeManager,
+    instances: &[InstanceConfig],
+    target: &InstanceConfig,
+) -> Option<String> {
+    if effective_config_server(target).is_some() {
+        return None;
+    }
+    let target_dev = extract_dev_name(target);
+    for other in instances {
+        if other.id == target.id || effective_config_server(other).is_some() {
+            continue;
+        }
+        if runtime.instance_running(&other.id) && extract_dev_name(other) == target_dev {
+            let other_name = other.name.trim();
+            let label = if other_name.is_empty() {
+                other.id.as_str()
+            } else {
+                other_name
+            };
+            return Some(format!(
+                "虚拟网卡名称「{target_dev}」已被正在运行的「{label}」占用，请修改本网络的虚拟网卡名称（dev_name）"
+            ));
+        }
+    }
+    None
 }
 
 fn extract_dev_name(cfg: &InstanceConfig) -> String {

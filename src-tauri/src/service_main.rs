@@ -686,7 +686,11 @@ mod windows_service {
                     continue;
                 }
                 let mut r = runtime.lock().unwrap();
-                if let Err(e) = r.start(&cfg) {
+                if let Some(conflict) = runtime_manager::check_dev_name_conflict(&mut r, &s.instances, &cfg) {
+                    let message = format!("watchdog recovery blocked for {}: {conflict}", cfg.id);
+                    r.errors.insert(cfg.id.clone(), conflict);
+                    service_log(&logger, "ERROR", message);
+                } else if let Err(e) = r.start(&cfg) {
                     let message = format!("watchdog recovery failed for {}: {e}", cfg.id);
                     r.errors.insert(cfg.id.clone(), format!("自动恢复失败: {e}"));
                     service_log(&logger, "ERROR", message);
@@ -978,6 +982,27 @@ mod windows_service {
                     clear_sync_baseline(id);
                 }
                 let mut s = state.lock().unwrap();
+                if req.command == "start_instance" {
+                    let target = s
+                        .instances
+                        .iter()
+                        .find(|x| x.id == id)
+                        .cloned()
+                        .ok_or(("instance_not_found", "instance not found".into()))?;
+                    if let Some(conflict) = runtime_manager::check_dev_name_conflict(
+                        &mut runtime.lock().unwrap(),
+                        &s.instances,
+                        &target,
+                    ) {
+                        if let Some(c) = s.instances.iter_mut().find(|x| x.id == id) {
+                            c.desired_state = DesiredState::Stopped;
+                            c.last_error = Some(conflict.clone());
+                        }
+                        runtime.lock().unwrap().errors.insert(id.to_owned(), conflict.clone());
+                        service_log(logger, "ERROR", format!("instance {id} blocked before start: {conflict}"));
+                        return Err(("start_failed", conflict));
+                    }
+                }
                 let c = s
                     .instances
                     .iter_mut()
