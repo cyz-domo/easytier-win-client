@@ -989,11 +989,11 @@ mod windows_service {
                         .find(|x| x.id == id)
                         .cloned()
                         .ok_or(("instance_not_found", "instance not found".into()))?;
-                    if let Some(conflict) = runtime_manager::check_dev_name_conflict(
-                        &mut runtime.lock().unwrap(),
-                        &s.instances,
-                        &target,
-                    ) {
+                    let conflict = {
+                        let mut r = runtime.lock().unwrap();
+                        runtime_manager::check_dev_name_conflict(&mut r, &s.instances, &target)
+                    };
+                    if let Some(conflict) = conflict {
                         if let Some(c) = s.instances.iter_mut().find(|x| x.id == id) {
                             c.desired_state = DesiredState::Stopped;
                             c.last_error = Some(conflict.clone());
