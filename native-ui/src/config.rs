@@ -10,6 +10,7 @@ pub struct PortForward {
     pub dst_ip: String,
     pub dst_port: u16,
     pub proto: String,
+    pub comment: String,
 }
 
 impl Default for PortForward {
@@ -20,6 +21,7 @@ impl Default for PortForward {
             dst_ip: "10.126.126.1".to_owned(),
             dst_port: 23456,
             proto: "tcp".to_owned(),
+            comment: String::new(),
         }
     }
 }
@@ -589,12 +591,14 @@ pub fn decode_toml(text: &str) -> Result<NetworkConfig, String> {
             let (bind_ip, bind_port) = split_last_colon(&str_value(table, "bind_addr").unwrap_or_default());
             let (dst_ip, dst_port) = split_last_colon(&str_value(table, "dst_addr").unwrap_or_default());
             let proto = str_value(table, "proto").unwrap_or_else(|| "tcp".to_owned());
+            let comment = str_value(table, "comment").unwrap_or_default();
             cfg.port_forwards.push(PortForward {
                 bind_ip,
                 bind_port,
                 dst_ip,
                 dst_port,
                 proto,
+                comment,
             });
         }
     }
@@ -929,6 +933,9 @@ pub fn encode_toml(cfg: &NetworkConfig, include_instance_id: bool) -> String {
         lines.push(format!("bind_addr = {}", quote(&fwd.bind_addr())));
         lines.push(format!("dst_addr = {}", quote(&fwd.dst_addr())));
         lines.push(format!("proto = {}", quote(&fwd.proto)));
+        if !fwd.comment.trim().is_empty() {
+            lines.push(format!("comment = {}", quote(fwd.comment.trim())));
+        }
     }
 
     lines.push(String::new());

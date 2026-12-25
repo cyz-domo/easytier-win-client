@@ -2985,6 +2985,10 @@ impl App {
                                                             [58.0, FORM_ROW_H],
                                                             egui::DragValue::new(&mut pf.dst_port).range(1..=65535),
                                                         );
+                                                        ui.add_sized(
+                                                            [(ui.available_width() - 34.0).max(70.0), FORM_ROW_H],
+                                                            egui::TextEdit::singleline(&mut pf.comment).hint_text(i18n::t("备注", "Comment")),
+                                                        );
                                                         if kit::button(
                                                             ui,
                                                             kit::Btn::new("×").width(26.0).height(FORM_ROW_H),
@@ -3011,6 +3015,7 @@ impl App {
                                                         bind_port: 8080,
                                                         dst_ip: "10.126.126.2".to_owned(),
                                                         dst_port: 80,
+                                                        comment: String::new(),
                                                     });
                                                 }
                                             });
@@ -8109,6 +8114,12 @@ fn port_forwards_editor(ui: &mut egui::Ui, forwards: &mut Vec<config::PortForwar
                 .add_sized(
                     [64.0, FORM_ROW_H],
                     egui::DragValue::new(&mut fwd.dst_port).range(1..=65535),
+                )
+                .changed();
+            changed |= ui
+                .add_sized(
+                    [(ui.available_width() - 36.0).max(80.0), FORM_ROW_H],
+                    egui::TextEdit::singleline(&mut fwd.comment).hint_text(i18n::t("备注（可选）", "Comment (optional)")),
                 )
                 .changed();
             if kit::icon_button(ui, icons::Icon::Minus, i18n::t("移除此条转发", "Remove forward"), true).clicked() {

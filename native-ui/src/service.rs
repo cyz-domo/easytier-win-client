@@ -1435,6 +1435,7 @@ pub struct RemotePortForward {
     pub bind_port: u16,
     pub dst_ip: String,
     pub dst_port: u16,
+    pub comment: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1688,6 +1689,7 @@ pub fn remote_config_load(
                         .and_then(Value::as_u64)
                         .and_then(|n| u16::try_from(n).ok())
                         .unwrap_or(0),
+                    comment: text_field(item, "comment"),
                 })
                 .collect()
         })
@@ -1782,13 +1784,17 @@ fn port_forwards_to_json(pfs: &[RemotePortForward]) -> Result<Vec<Value>, String
         if pf.bind_port == 0 || pf.dst_port == 0 {
             return Err(format!("第 {} 条端口转发规则的端口必须大于 0", idx + 1));
         }
-        out.push(json!({
+        let mut entry = json!({
             "proto": if pf.proto.trim().is_empty() { "tcp" } else { pf.proto.trim() },
             "bind_ip": bind_ip,
             "bind_port": pf.bind_port,
             "dst_ip": dst_ip,
             "dst_port": pf.dst_port,
-        }));
+        });
+        if !pf.comment.trim().is_empty() {
+            entry["comment"] = Value::String(pf.comment.trim().to_owned());
+        }
+        out.push(entry);
     }
     Ok(out)
 }
