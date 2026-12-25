@@ -347,47 +347,100 @@ fn run(ctx: egui::Context, action_rx: Receiver<Action>, event_tx: Sender<Event>)
             if LoopState::due(&st.last_service, Duration::from_millis(1000)) {
                 st.last_service = Some(Instant::now());
                 poll_service(&event_tx, &mut st);
+                wake = true;
             }
             if st.kernel_task.is_some()
                 && LoopState::due(&st.last_kernel, Duration::from_millis(1000))
             {
                 st.last_kernel = Some(Instant::now());
                 poll_kernel(&event_tx, &mut st);
+                wake = true;
             }
             if let Some(inst) = st.active_instance().cloned() {
                 if inst.running() {
                     let portal = format!("127.0.0.1:{}", inst.rpc_port);
-                    if LoopState::due(&st.last_node, Duration::from_secs(6)) {
-                        st.last_node = Some(Instant::now());
-                        if let Ok(node) = cli_json(&portal, "node") {
-                            st.node = parse_node(&node);
+                    let need_node = LoopState::due(&st.last_node, Duration::from_secs(6));
+                    let need_routes = LoopState::due(&st.last_routes, Duration::from_secs(6));
+                    let need_peers = LoopState::due(&st.last_peers, Duration::from_secs(2));
+                    if need_node || need_routes || need_peers {
+                        let now = Instant::now();
+                        if need_node {
+                            st.last_node = Some(now);
                         }
-                    }
-                    if LoopState::due(&st.last_routes, Duration::from_secs(6)) {
-                        st.last_routes = Some(Instant::now());
-                        if let Ok(routes) = cli_json(&portal, "route") {
-                            st.routes = parse_routes(&routes);
+                        if need_routes {
+                            st.last_routes = Some(now);
                         }
-                    }
-                    if LoopState::due(&st.last_peers, Duration::from_secs(2)) {
-                        st.last_peers = Some(Instant::now());
-                        let (peers, error) = match cli_json(&portal, "peer") {
-                            Ok(v) => (parse_peers(&v), None),
-                            Err(e) if inst.is_web_managed() => (
-                                Vec::new(),
-                                Some(format!(
-                                    "已连接 Web 配置服务端，等待控制台下发或启动网络（{e}）"
-                                )),
-                            ),
-                            Err(e) => (Vec::new(), Some(e)),
-                        };
-                        let _ = event_tx.send(Event::Status(StatusUpdate {
-                            instance_id: inst.id.clone(),
-                            node: st.node.clone(),
-                            peers,
-                            routes: st.routes.clone(),
-                            error,
-                        }));
+                        if need_peers {
+                            st.last_peers = Some(now);
+                        }
+                        let mut peer_snapshot: Option<(Vec<Peer>, Option<String>)> = None;
+                        let mut node_updated = false;
+                        let mut routes_updated = false;
+                        std::thread::scope(|s| {
+                            let node_task = need_node.then(|| {
+                                let p = portal.as_str();
+                                s.spawn(move || cli_json(p, "node"))
+                            });
+                            let route_task = need_routes.then(|| {
+                                let p = portal.as_str();
+                                s.spawn(move || cli_json(p, "route"))
+                            });
+                            let peer_task = need_peers.then(|| {
+                                let p = portal.as_str();
+                                s.spawn(move || cli_json(p, "peer"))
+                            });
+
+                            if let Some(task) = peer_task {
+                                let res = match task.join() {
+                                    Ok(r) => r,
+                                    Err(_) => Err("成员查询线程异常".to_owned()),
+                                };
+                                let (peers, error) = match res {
+                                    Ok(v) => (parse_peers(&v), None),
+                                    Err(e) if inst.is_web_managed() => (
+                                        Vec::new(),
+                                        Some(format!(
+                                            "已连接 Web 配置服务端，等待控制台下发或启动网络（{e}）"
+                                        )),
+                                    ),
+                                    Err(e) => (Vec::new(), Some(e)),
+                                };
+                                peer_snapshot = Some((peers.clone(), error.clone()));
+                                let _ = event_tx.send(Event::Status(StatusUpdate {
+                                    instance_id: inst.id.clone(),
+                                    node: st.node.clone(),
+                                    peers,
+                                    routes: st.routes.clone(),
+                                    error,
+                                }));
+                                ctx.request_repaint();
+                            }
+
+                            if let Some(task) = node_task {
+                                if let Ok(Ok(node)) = task.join() {
+                                    st.node = parse_node(&node);
+                                    node_updated = true;
+                                }
+                            }
+                            if let Some(task) = route_task {
+                                if let Ok(Ok(routes)) = task.join() {
+                                    st.routes = parse_routes(&routes);
+                                    routes_updated = true;
+                                }
+                            }
+                        });
+                        if (node_updated || routes_updated) && peer_snapshot.is_some() {
+                            if let Some((peers, error)) = peer_snapshot {
+                                let _ = event_tx.send(Event::Status(StatusUpdate {
+                                    instance_id: inst.id.clone(),
+                                    node: st.node.clone(),
+                                    peers,
+                                    routes: st.routes.clone(),
+                                    error,
+                                }));
+                                wake = true;
+                            }
+                        }
                     }
                     if LoopState::due(&st.last_logs, Duration::from_secs(3)) {
                         st.last_logs = Some(Instant::now());
@@ -416,6 +469,7 @@ fn run(ctx: egui::Context, action_rx: Receiver<Action>, event_tx: Sender<Event>)
                                 instance_id: inst.id.clone(),
                                 lines: tail,
                             });
+                            wake = true;
                         }
                     }
                 }
@@ -984,7 +1038,7 @@ pub(crate) fn pipe_request(command: &str, payload: &Value) -> Result<Value, Stri
             Err((true, message)) => {
                 last = message;
                 if attempt < 2 {
-                    std::thread::sleep(Duration::from_millis(400));
+                    std::thread::sleep(Duration::from_millis(120));
                 }
             }
             Err((false, message)) => return Err(message),

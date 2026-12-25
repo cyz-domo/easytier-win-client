@@ -1113,6 +1113,7 @@ impl App {
         };
         let _ = app.actions.send(service::Action::AutostartGet);
         if let Some(id) = app.active.clone() {
+            let _ = app.actions.send(service::Action::SetActive(id.clone()));
             app.restore_traffic(&id);
         }
         app
@@ -8967,7 +8968,7 @@ fn native_options() -> eframe::NativeOptions {
     }
     eframe::NativeOptions {
         viewport,
-        renderer: eframe::Renderer::Wgpu,
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     }
 }
