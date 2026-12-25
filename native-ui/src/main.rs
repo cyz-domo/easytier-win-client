@@ -8957,7 +8957,7 @@ fn native_options() -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(inner)
         .with_min_inner_size(min_inner)
-        .with_title("EasyTier · 原生客户端")
+        .with_title("EasyTier")
         .with_icon(egui::IconData {
             rgba: icon_rgba,
             width: icon_w,

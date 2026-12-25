@@ -197,7 +197,7 @@ fn sync_titlebar_theme(light: bool) {
         ) -> i32;
     }
 
-    let title: Vec<u16> = "EasyTier · 原生客户端"
+    let title: Vec<u16> = "EasyTier"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
